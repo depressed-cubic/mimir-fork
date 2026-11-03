@@ -1,0 +1,75 @@
+// RUN: %mim %s
+//
+// Degenerate nesting: rank 0, zero extent, an empty child, and a 1-child chain.
+// `nest(0, ())` has size 1 but no leaves; `nest(1, x)` collapses in `Coord` and
+// in the congruence proof.
+plugin layout;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple = layout.IntTuple#nest (2, (it1 a, it1 b));
+
+let zero = it1 0;
+let rank0 = layout.IntTuple#nest (0, ());
+let unitchild = layout.IntTuple#nest (2, (it1 1, rank0));
+let nestedzero = it2 (2, 0);
+let chain1 = layout.IntTuple#nest (1,
+    layout.IntTuple#nest (1,
+        layout.IntTuple#nest (1,
+            layout.IntTuple#nest (1, it1 1))));
+let erased1 = layout.IntTuple#nest (1,
+    layout.IntTuple#nest (1,
+        layout.IntTuple#nest (1,
+            layout.IntTuple#nest (1, it1 0))));
+
+// leaf 0: one leaf, size 0, empty range
+let _ = refly.struc.e (layout.num_of_elem zero, 1);
+let _ = refly.struc.e (layout.size zero, 0);
+let _ = refly.struc.e ((layout.pairs (layout.make zero))#(core.idx 0 1 0), (0, 1));
+let _ = refly.struc.e (layout.range_size (layout.make zero), 0);
+let _ = refly.struc.e (layout.range (layout.make zero), ());
+let zc: layout.Layout = layout.coalesce (layout.make zero, zero);
+let _ = refly.struc.e (zc#(core.idx 0 3 0), zero);
+let _ = refly.struc.e (zc#(core.idx 0 3 1), it1 1);
+
+// rank 0: no leaves, size 1, one-slot range
+let _ = refly.struc.e (layout.num_of_elem rank0, 0);
+let _ = refly.struc.e (layout.size rank0, 1);
+let _ = refly.struc.e (layout.pairs (layout.make rank0), ());
+let _ = refly.struc.e (layout.range_size (layout.make rank0), 1);
+let _ = refly.struc.e (layout.range (layout.make rank0), 0);
+let rc: layout.Layout = layout.coalesce (layout.make rank0, it1 1);
+let _ = refly.struc.e (rc#(core.idx 0 3 0), it1 1);
+let _ = refly.struc.e (rc#(core.idx 0 3 1), it1 1);
+let rc0: layout.Layout = layout.coalesce (layout.make rank0, rank0);
+let _ = refly.struc.e (rc0#(core.idx 0 3 0), rank0);
+
+// an empty child contributes neither a leaf nor a pair
+let _ = refly.struc.e (layout.num_of_elem unitchild, 1);
+let _ = refly.struc.e (layout.size unitchild, 1);
+let _ = refly.struc.e (layout.flatten unitchild, 1);
+let _ = refly.struc.e (layout.pairs (layout.make unitchild), (1, 1));
+let _ = refly.struc.e (layout.range_size (layout.make unitchild), 1);
+let uc: layout.Layout = layout.coalesce (layout.make unitchild, it1 1);
+let _ = refly.struc.e (uc#(core.idx 0 3 0), it1 1);
+let _ = refly.struc.e (uc#(core.idx 0 3 1), it1 1);
+
+// a zero-sized sibling: size 0, but the pair still exists
+let _ = refly.struc.e (layout.size nestedzero, 0);
+let _ = refly.struc.e (layout.pairs (layout.make nestedzero), ((2, 1), (0, 2)));
+let _ = refly.struc.e (layout.range_size (layout.make nestedzero), 0);
+let nz: layout.Layout = layout.coalesce (layout.make nestedzero, it1 0);
+let _ = refly.struc.e (nz#(core.idx 0 3 0), it1 0);
+let _ = refly.struc.e (nz#(core.idx 0 3 1), it1 1);
+
+// a 1-child chain: one leaf, size 1, and the proof collapses through the 1-tuples
+let _ = refly.struc.e (layout.num_of_elem chain1, 1);
+let _ = refly.struc.e (layout.size chain1, 1);
+let _ = refly.struc.e (layout.prefix_product chain1, chain1);
+let _ = refly.struc.e (layout.flatten chain1, 1);
+let _ = refly.struc.e ((layout.pairs (layout.make chain1))#(core.idx 0 1 0), (1, 1));
+let _ = refly.struc.e (layout.range_size (layout.make chain1), 1);
+let crd: layout.Coord chain1 = layout.idx_to_coord (chain1, core.idx 0 1 0);
+let _ = refly.struc.e (layout.coord_to_idx (chain1, crd), core.idx 0 1 0);
+let _ = refly.struc.e (layout.erase (chain1, crd), erased1);

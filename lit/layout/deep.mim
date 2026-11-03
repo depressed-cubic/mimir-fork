@@ -1,0 +1,53 @@
+// RUN: %mim %s
+//
+// Deep `IntTuple` / `Coord` / `Layout` proof test: a 256-level
+// `nest (2, (leaf 1, ...))` built by a recursive `Peano` function. The value,
+// the `Coord` type, and the `Layout` congruence proof are all deeply nested.
+// `coalesce` against the same nesting rebuilds the proof at every level.
+//
+// Release timings on this shape: 256 levels ~0.38 s, 512 ~1.0 s, 1024 ~4.5 s.
+// The 1024-level case is in `deep_stress.mim`.
+
+plugin layout;
+plugin core;
+plugin refly;
+
+rec Peano = | Z | S: Peano;
+
+lam build (n: Peano): layout.IntTuple =
+    match n with
+        | Z   => layout.IntTuple#leaf 1
+        | S k => layout.IntTuple#nest (2, (layout.IntTuple#leaf 1, build k));
+
+lam build0 (n: Peano): layout.IntTuple =
+    match n with
+        | Z   => layout.IntTuple#leaf 0
+        | S k => layout.IntTuple#nest (2, (layout.IntTuple#leaf 0, build0 k));
+
+let deep = build (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#Z)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+let _ = refly.struc.e (layout.num_of_elem deep, 257);
+let _ = refly.struc.e (layout.prefix_product deep, deep);
+let _ = refly.struc.e ((layout.flatten deep)#(core.idx 0 257 0), 1);
+let _ = refly.struc.e ((layout.flatten deep)#(core.idx 0 257 256), 1);
+
+let deep_l: layout.Layout = layout.make deep;
+let _ = refly.struc.e (layout.layout_size deep_l, 1);
+let _ = refly.struc.e (layout.range_size deep_l, 1);
+let pf = deep_l#(core.idx 0 3 2);
+let _ = refly.struc.e (pf, layout.mk_congruent (deep, layout.prefix_product deep));
+let _ = refly.struc.e ((layout.pairs deep_l)#(core.idx 0 257 0), (1, 1));
+let _ = refly.struc.e ((layout.pairs deep_l)#(core.idx 0 257 256), (1, 1));
+
+let c: layout.Layout = layout.coalesce (deep_l, deep);
+let _ = refly.struc.e (c#(core.idx 0 3 0), deep);
+let _ = refly.struc.e (c#(core.idx 0 3 1), deep);
+
+let crd: layout.Coord deep = layout.idx_to_coord (deep, core.idx 0 1 0);
+let _ = refly.struc.e (layout.coord_to_idx (deep, crd), core.idx 0 1 0);
+let _ = refly.struc.e (layout.erase (deep, crd), build0 (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#S (Peano#Z))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+
+let one: layout.Layout = layout.concat (layout.LayoutList#cons (deep_l, layout.LayoutList#nil));
+let _ = refly.struc.e (layout.layout_size one, 1);
+let _ = refly.struc.e ((layout.pairs one)#(core.idx 0 257 0), (1, 1));
+
+

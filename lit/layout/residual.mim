@@ -12,6 +12,10 @@ lam sh (m n: Nat): layout.IntTuple =
 extern lam crd (m n: Nat, x: Idx (layout.size (sh (m, n)))): layout.Coord (sh (m, n)) =
     layout.idx_to_coord (sh (m, n), x);
 
+// `make` and `range_size` also residualize: the congruence proof is erased and
+// the span is plain `core.nat` arithmetic.
+extern lam rs (m n: Nat): Nat = layout.range_size (layout.make (sh (m, n)));
+
 // CHECK-DAG: core.nat.mul
 // CHECK-DAG: core.nat.div
 // CHECK-DAG: core.nat.rem

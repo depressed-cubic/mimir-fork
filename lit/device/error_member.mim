@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// `Member` is the dtype-membership proposition: asking for a proof that `Bool`
+// is in a `Nat`-only list is a compile-time error, not a runtime check.
+plugin device;
+plugin core;
+
+let bad = device.mk_member (Bool, device.TypeList#cons (Nat, device.TypeList#nil));
+
+// CHECK: error: type is not in the supported list

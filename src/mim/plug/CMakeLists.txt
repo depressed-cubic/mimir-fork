@@ -8,6 +8,7 @@ set(MIM_PLUGINS
     core
     cps
     demo
+    device
     gpu
     layout
     ll

@@ -1,0 +1,18 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// The `DomainCompatible` precondition is a type: coalescing a size-12 layout
+// against a size-11 domain is a compile-time error.
+plugin layout;
+plugin core;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam it2n (a: Nat) (b: layout.IntTuple): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, b));
+
+let lc: layout.Layout =
+    layout.make_layout (it2n 2 (it2 (1, 6)), it2n 1 (it2 (6, 2)));
+let bad = layout.coalesce (lc, it1 11);
+
+// CHECK: error: input is not domain-compatible with shape

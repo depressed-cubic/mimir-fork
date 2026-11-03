@@ -5,9 +5,6 @@
 /// A CuTe-style nested `IntTuple` — shapes, strides and coordinates — plus the
 /// index <-> coordinate conversions prototyped in `TypeSystem/Tuple.lean`.
 ///
-/// This is the **dependent-typing** version: the constraints are *types*, not
-/// `Bool`s.
-///
 /// - `Coord shape` is the type of coordinates valid for `shape`: an `Idx` at
 ///   every leaf, a tuple of sub-coordinates at every nest. An out-of-bounds
 ///   coordinate is simply not a value of `Coord shape`.
@@ -15,11 +12,6 @@
 /// - `Congruent a b` is a proposition (a type): unit `[]` when `a` and `b` nest
 ///   identically, `⊥` when they do not; `Layout` carries such a proof, so a
 ///   `Layout` value is congruent by construction.
-///
-/// `idx_to_coord` / `coord_to_idx` are total: their signatures *are* the bounds
-/// proof, so no `assert` is needed. The normalizers fold when the shape's
-/// constructors are known (even if the extents are symbolic), residualizing to
-/// `core.nat` arithmetic; a fully symbolic `IntTuple` stays stuck.
 ///
 /// [TOC]
 ///
@@ -107,3 +99,114 @@ anx lam make_layout (shape stride: IntTuple): Layout = (shape, stride, mk_congru
 /// `Σ cᵢ · strideᵢ` (nested inner product).
 ///
 axm crd2idx: [l: Layout, c: Coord (l#shape)] → Nat, normalize_crd2idx;
+///
+/// ## Tuple Operations
+///
+/// ### num_of_elem
+///
+/// The number of scalar leaves (Lean's `Tuple.num_of_elem`).
+///
+axm num_of_elem: IntTuple → Nat, normalize_num_of_elem;
+///
+/// ### prefix_product
+///
+/// The colexicographic strides of `shape`: child `i` gets the product of the
+/// sizes of the children before it (Lean's `Tuple.prefix_product`).
+///
+axm prefix_product: IntTuple → IntTuple, normalize_prefix_product;
+///
+/// ### flatten
+///
+/// The leaves of `shape`, left-to-right (Lean's `Tuple.flatten`).
+///
+axm flatten: [shape: IntTuple] → «num_of_elem shape; Nat», normalize_flatten;
+///
+/// ### DomainCompatible
+///
+/// A proposition (type): `[]` iff `input` is a valid domain for `shape`, `⊥`
+/// otherwise (Lean's `Tuple.domain_compatible`).
+///
+axm DomainCompatible: [IntTuple, IntTuple] → *, normalize_domain_compatible_ty;
+///
+/// ### mk_domain_compatible
+///
+/// The canonical inhabitant of `DomainCompatible (a, b)`: `()` when unit, a
+/// tuple of sub-proofs for a nest. Bails on `⊥`; stuck while symbolic.
+///
+axm mk_domain_compatible: [a: IntTuple, b: IntTuple] → DomainCompatible (a, b),
+    normalize_mk_domain_compatible;
+///
+/// ## Layout Operations
+///
+/// ### layout_size
+///
+/// The size of the layout's shape (Lean's `Layout.size`).
+///
+anx lam layout_size (l: Layout): Nat = size (l#shape);
+///
+/// ### pairs
+///
+/// The layout's `(extent, stride)` leaves, left-to-right (Lean's
+/// `Layout.flatten`).
+///
+axm pairs: [l: Layout] → «num_of_elem (l#shape); [Nat, Nat]», normalize_pairs;
+///
+/// ### range_size
+///
+/// The number of memory slots spanned by the layout (Lean's `Layout.range_size`).
+/// An empty layout spans nothing.
+///
+axm range_size: [l: Layout] → Nat, normalize_range_size;
+///
+/// ### range
+///
+/// The memory index of every flat coordinate of the layout (Lean's
+/// `Layout.range`). Unrolls only when the shape's size is a literal below the
+/// scalarization threshold.
+///
+axm range: [l: Layout] → «size (l#shape); Nat», normalize_range;
+///
+/// ### make
+///
+/// Builds the colexicographic layout of `shape`: `make_layout (shape,
+/// prefix_product shape)` (Lean's `Layout.make`).
+///
+anx lam make (shape: IntTuple): Layout = make_layout (shape, prefix_product shape);
+///
+/// ### LayoutList
+///
+/// A cons-list of layouts. A uniform `«n; Layout»` is not representable because
+/// `Layout`'s proof field is dependent on its shape and stride.
+///
+pub rec LayoutList = | nil | cons: [head: Layout, tail: LayoutList];
+///
+/// ### concat
+///
+/// Concatenates a list of layouts into one rank-`n` layout (Lean's
+/// `Layout.concat`).
+///
+axm concat: LayoutList → Layout, normalize_concat;
+///
+/// ### coalesce_checked
+///
+/// `coalesce` with the `DomainCompatible` proof explicit. The proof gates the
+/// call; the normalizer re-establishes the output congruence itself.
+///
+axm coalesce_checked: [l: Layout, input: IntTuple, pf: DomainCompatible (l#shape, input)] → Layout,
+    normalize_coalesce_checked;
+///
+/// ### coalesce
+///
+/// Coalesces `l` in the nesting of `input`: a leaf input flattens and coalesces
+/// the whole sub-layout into a rank-1 layout, while a nest recurses per child
+/// (Lean's `Layout.coalesce`). Unit dimensions are dropped, and adjacent
+/// dimensions merge when `outer.stride = inner.extent * inner.stride`.
+///
+anx lam coalesce (l: Layout, input: IntTuple): Layout =
+    coalesce_checked (l, input, mk_domain_compatible (l#shape, input));
+///
+/// ### id
+///
+/// The identity layout of `n` contiguous elements (Lean's `Layout.id`).
+///
+anx lam id (n: Nat): Layout = make_layout (IntTuple#leaf n, IntTuple#leaf 1);

@@ -1,0 +1,147 @@
+/// # The device Plugin {#device}
+///
+/// @see mim::plug::device
+///
+/// The device-indexed tensor of `TypeSystem/Tensor.lean`. A `Device` record is
+/// the `DeviceLike` dictionary, `Tensor` is a pointer in that device's address
+/// space, and `SimpleVAdd` is the capability record for one element type.
+///
+/// `alloc` takes the initial value instead of a `Nonempty` witness: MimIR has no
+/// proof of inhabitancy, and the witness is the `Classical.choice` that
+/// `DeviceNonempty.lean` shows is not a memory model.
+///
+/// [TOC]
+///
+/// ## Dependencies
+///
+plugin core;
+plugin layout;
+
+use core.ops.n;
+///
+/// ## Device
+///
+/// ### Device
+///
+/// The fields of Lean's `DeviceLike`: a state type, a pointer type constructor,
+/// and the five operations.
+///
+pub let Device = [
+    state: *,
+    ptr: * → *,
+    alloc: {T: *} → state → T → [state, ptr T],
+    load: {T: *} → state → ptr T → T,
+    lea: {n: Nat, Ts: «n; *»} → [_: ptr «i: n; Ts#i», i: Idx n] → ptr (Ts#i),
+    store: {T: *} → state → T → ptr T → state,
+];
+///
+/// ## Tensor
+///
+/// ### Tensor
+///
+/// A pointer to the `range_size` elements of the layout, in `dev`'s address
+/// space.
+///
+anx lam Tensor (dev: Device) (T: *) (l: layout.Layout): * =
+    dev#ptr («layout.range_size l; T»);
+///
+/// ### rank1
+///
+/// The rank-1 layout `#l[s: d]` used by `SimpleVAdd`.
+///
+anx lam rank1 (s d: Nat): layout.Layout =
+    layout.make_layout (layout.IntTuple#leaf s, layout.IntTuple#leaf d);
+///
+/// ### plain_tensor
+///
+/// Allocates a contiguous `n`-element tensor, taking the initial contents.
+///
+anx lam plain_tensor (dev: Device) (st: dev#state) (n: Nat) {T: *}
+    (v: «layout.range_size (layout.id n); T»): [dev#state, Tensor dev T (layout.id n)] =
+    dev#alloc st v;
+///
+/// ## SimpleVAdd
+///
+/// ### TypeList
+///
+/// A list of element types (Lean's `List Type`).
+///
+pub rec TypeList = | nil | cons: [head: *, tail: TypeList];
+///
+/// ### Member
+///
+/// A proposition (type): `[]` iff `T` occurs in `ts`, `⊥` otherwise.
+///
+axm Member: [*, TypeList] → *, normalize_member_ty;
+///
+/// ### mk_member
+///
+/// The canonical inhabitant of `Member (T, ts)`; bails when `T` is absent.
+///
+axm mk_member: [T: *, ts: TypeList] → Member (T, ts), normalize_mk_member;
+///
+/// ### SimpleVAdd
+///
+/// The capability record: the device, its element type, the supported dtype
+/// list, the membership proof, and the elementwise add. Keeping `T` in the
+/// record makes `add` monomorphic, which is what lets the dummy instance's
+/// element arithmetic typecheck.
+///
+pub let SimpleVAdd = [
+    dev: Device,
+    T: *,
+    supportedDType: TypeList,
+    hT: Member (T, supportedDType),
+    vadd: [s d1 d2 d3: Nat] → dev#state
+        → Tensor dev T (rank1 (s, d1))
+        → Tensor dev T (rank1 (s, d2))
+        → Tensor dev T (rank1 (s, d3))
+        → dev#state,
+];
+///
+/// ### add
+///
+/// The wrapper from `Tensor.lean`: the destination is the first source.
+///
+anx lam add (inst: SimpleVAdd) (s d1 d2: Nat)
+    (st: inst#dev#state)
+    (t1: Tensor inst#dev inst#T (rank1 (s, d1)))
+    (t2: Tensor inst#dev inst#T (rank1 (s, d2))):
+    inst#dev#state =
+    inst#vadd (s, d1, d2, d1) st t1 t2 t1;
+///
+/// ## The dummy device
+///
+/// A value-pointer device: `ptr T = T`, the state is a function `Nat → Nat`, and
+/// `store` is a no-op. This is the `Dummy` instance of `Tensor.lean`, with the
+/// `List Nat` state replaced by a total function (a tensor is a function of its
+/// logical index, not a finite list).
+///
+anx let dummy_device: Device = (
+    Nat → Nat,
+    λ (T: *): * = T,
+    λ {T: *} (st: Nat → Nat) (v: T): [(Nat → Nat), T] = (st, v),
+    λ {T: *} (_: Nat → Nat) (p: T): T = p,
+    λ {n: Nat, Ts: «n; *»} (p: «i: n; Ts#i», i: Idx n): Ts#i = p#i,
+    λ {T: *} (st: Nat → Nat) (_: T) (_: T): (Nat → Nat) = st,
+);
+///
+/// ### dummy_vadd
+///
+/// The demo `vadd`: only `Nat` is supported, and the result is a function of the
+/// logical index.
+///
+anx let dummy_vadd: SimpleVAdd = (
+    dummy_device,
+    Nat,
+    TypeList#cons (Nat, TypeList#nil),
+    mk_member (Nat, TypeList#cons (Nat, TypeList#nil)),
+    λ (s d1 d2 d3: Nat) (_: Nat → Nat)
+        (t1: Tensor dummy_device Nat (rank1 (s, d1)))
+        (t2: Tensor dummy_device Nat (rank1 (s, d2)))
+        (_: Tensor dummy_device Nat (rank1 (s, d3))):
+        (Nat → Nat) =
+        λ (j: Nat): Nat =
+            t1#(core.idx 0 (layout.range_size (rank1 (s, d1))) (j * d1))
+            + t2#(core.idx 0 (layout.range_size (rank1 (s, d2))) (j * d2)),
+);

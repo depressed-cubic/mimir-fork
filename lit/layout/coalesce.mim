@@ -1,0 +1,72 @@
+// RUN: %mim %s
+//
+// The `Layout.coalesce` cases from `TypeSystem/Layout.lean`, including a deeply
+// nested layout and a variant that cannot merge, so the rank-1 wrapper is
+// exercised too.
+plugin layout;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam it2n (a: Nat) (b: layout.IntTuple): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, b));
+
+// #l[#t[2, #t[1, 6]] : #t[1, #t[6, 2]]]
+let lc: layout.Layout =
+    layout.make_layout (it2n 2 (it2 (1, 6)), it2n 1 (it2 (6, 2)));
+
+// coalesce into a flat domain: the unit dim drops and (2, 1) / (6, 2) merge.
+let c1: layout.Layout = layout.coalesce (lc, it1 12);
+let _ = refly.struc.e (c1#0₃, it1 12);
+let _ = refly.struc.e (c1#1₃, it1 1);
+
+// coalesce into #t[2, 6]: each child coalesces independently.
+let c2: layout.Layout = layout.coalesce (lc, it2 (2, 6));
+let _ = refly.struc.e (c2#0₃, it2 (2, 6));
+let _ = refly.struc.e (c2#1₃, it2 (1, 2));
+
+// A three-level shape [2, [3, [4, 5]]] with colex strides.
+let deep = layout.IntTuple#nest (2,
+    (layout.IntTuple#leaf 2,
+     layout.IntTuple#nest (2,
+        (layout.IntTuple#leaf 3,
+         layout.IntTuple#nest (2, (layout.IntTuple#leaf 4, layout.IntTuple#leaf 5))))));
+
+let _ = refly.struc.e (layout.prefix_product deep,
+    layout.IntTuple#nest (2,
+        (layout.IntTuple#leaf 1,
+         layout.IntTuple#nest (2,
+            (layout.IntTuple#leaf 2,
+             layout.IntTuple#nest (2, (layout.IntTuple#leaf 6, layout.IntTuple#leaf 24)))))));
+
+let deep_l: layout.Layout = layout.make deep;
+let _ = refly.struc.e (layout.range_size deep_l, 120);
+
+// Everything merges, including the recursive merges at (3, 2) -> (4, 6).
+let deep_c: layout.Layout = layout.coalesce (deep_l, it1 120);
+let _ = refly.struc.e (deep_c#0₃, it1 120);
+let _ = refly.struc.e (deep_c#1₃, it1 1);
+
+// Coalescing against the same nesting is the identity.
+let deep_c2: layout.Layout = layout.coalesce (deep_l, deep);
+let _ = refly.struc.e (deep_c2#0₃, deep);
+let _ = refly.struc.e (deep_c2#1₃, layout.prefix_product deep);
+
+// A mixed domain: the first child keeps its leaf, the second flattens to 60.
+let deep_c3: layout.Layout = layout.coalesce (deep_l, it2n 2 (it1 60));
+let _ = refly.struc.e (deep_c3#0₃, it2n 2 (it1 60));
+let _ = refly.struc.e (deep_c3#1₃, it2n 1 (it1 2));
+
+// Break the (3, 2) / (4, 6) merge: the result stays rank-1 but nested.
+let broke: layout.Layout = layout.make_layout (deep,
+    layout.IntTuple#nest (2,
+        (layout.IntTuple#leaf 1,
+         layout.IntTuple#nest (2,
+            (layout.IntTuple#leaf 2,
+             layout.IntTuple#nest (2, (layout.IntTuple#leaf 7, layout.IntTuple#leaf 24)))))));
+
+let broke_c: layout.Layout = layout.coalesce (broke, it1 120);
+let _ = refly.struc.e (layout.pairs broke_c, ((6, 1), (4, 7), (5, 24)));
+let _ = refly.struc.e (layout.range_size broke_c, layout.range_size broke);

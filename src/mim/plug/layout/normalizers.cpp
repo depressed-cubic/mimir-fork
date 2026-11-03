@@ -1,5 +1,6 @@
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <mim/axm.h>
 #include <mim/def.h>
@@ -41,7 +42,8 @@ std::optional<View> view(const Def* t) {
     if (*ln == 1)
         kids.push_back(xs);
     else if (*ln >= 2)
-        for (u64 i = 0; i != *ln; ++i) kids.push_back(xs->proj(*ln, i));
+        for (u64 i = 0; i != *ln; ++i)
+            kids.push_back(xs->proj(*ln, i));
 
     return View{false, n, std::move(kids)};
 }
@@ -67,7 +69,8 @@ const Def* coord_ty(World& w, const View& v) {
 
     DefVec tys;
     tys.reserve(v.kids.size());
-    for (auto k : v.kids) tys.push_back(w.app(w.annex<Coord>(), k));
+    for (auto k : v.kids)
+        tys.push_back(w.app(w.annex<Coord>(), k));
     return w.sigma(tys);
 }
 
@@ -180,6 +183,228 @@ const Def* crd2idx_rec(World& w, const View& sh, const View& st, const Def* c) {
     return res;
 }
 
+/// The number of scalar leaves (Lean's `Tuple.num_of_elem`).
+std::optional<u64> count_leaves(const View& v) {
+    if (v.is_leaf) return 1;
+
+    u64 res = 0;
+    for (auto k : v.kids) {
+        auto kv = view(k);
+        if (!kv) return {};
+        auto n = count_leaves(*kv);
+        if (!n) return {};
+        res += *n;
+    }
+    return res;
+}
+
+const Def* make_leaf(World& w, const Def* it, const Def* v) { return w.inj(it, 0, v); }
+
+const Def* make_nest(World& w, const Def* it, const DefVec& kids) {
+    return w.inj(it, 1, w.tuple({w.lit_nat(kids.size()), w.tuple(kids)}));
+}
+
+bool collect_leaves(const View& v, DefVec& out) {
+    if (v.is_leaf) {
+        out.push_back(v.val);
+        return true;
+    }
+
+    for (auto k : v.kids) {
+        auto kv = view(k);
+        if (!kv || !collect_leaves(*kv, out)) return false;
+    }
+    return true;
+}
+
+/// Colexicographic strides: each subtree is scaled by the sizes of its preceding siblings.
+const Def* prefix_product_rec(World& w, const View& v, const Def* scale, const Def* it) {
+    if (v.is_leaf) return make_leaf(w, it, scale);
+
+    DefVec kids;
+    const Def* prefix = scale;
+    for (auto k : v.kids) {
+        auto kv = view(k);
+        if (!kv) return nullptr;
+        auto pk = prefix_product_rec(w, *kv, prefix, it);
+        if (!pk) return nullptr;
+        kids.push_back(pk);
+        auto sz = size_of(w, *kv);
+        if (!sz) return nullptr;
+        prefix = w.call(core::nat::mul, Defs{prefix, sz});
+    }
+    return make_nest(w, it, kids);
+}
+
+/// `[]` if `x` and `y` are provably equal, `⊥` if provably different, stuck otherwise.
+const Def* same_nat(World& w, const Def* x, const Def* y) {
+    if (x == y) return w.sigma();
+    auto lx = Lit::isa<u64>(x);
+    auto ly = Lit::isa<u64>(y);
+    if (lx && ly) return *lx == *ly ? w.sigma() : w.type_bot();
+    return nullptr;
+}
+
+/// `DomainCompatible a b` as a type: `[]` when true, `⊥` when false.
+const Def* domain_compatible_ty(World& w, const View& a, const View& b) {
+    if (a.is_leaf && b.is_leaf) return same_nat(w, a.val, b.val);
+    if (a.is_leaf) return w.type_bot();
+    if (b.is_leaf) {
+        auto sz = size_of(w, a);
+        if (!sz) return nullptr;
+        return same_nat(w, sz, b.val);
+    }
+
+    if (a.kids.size() != b.kids.size()) return w.type_bot();
+
+    DefVec tys;
+    for (size_t i = 0; i != a.kids.size(); ++i) {
+        auto ka = view(a.kids[i]);
+        auto kb = view(b.kids[i]);
+        if (!ka || !kb) return nullptr;
+        auto t = domain_compatible_ty(w, *ka, *kb);
+        if (!t) return nullptr;
+        if (t == w.type_bot()) return t;
+        tys.push_back(t);
+    }
+    return w.sigma(tys);
+}
+
+const Def* mk_domain_compatible_rec(World& w, const View& a, const View& b) {
+    if (a.is_leaf && b.is_leaf) {
+        auto t = same_nat(w, a.val, b.val);
+        if (!t || t == w.type_bot()) return nullptr;
+        return w.tuple();
+    }
+
+    if (a.is_leaf) return nullptr;
+    if (b.is_leaf) {
+        auto sz = size_of(w, a);
+        if (!sz) return nullptr;
+        auto t = same_nat(w, sz, b.val);
+        if (!t || t == w.type_bot()) return nullptr;
+        return w.tuple();
+    }
+
+    if (a.kids.size() != b.kids.size()) return nullptr;
+
+    DefVec pfs;
+    for (size_t i = 0; i != a.kids.size(); ++i) {
+        auto ka = view(a.kids[i]);
+        auto kb = view(b.kids[i]);
+        if (!ka || !kb) return nullptr;
+        auto p = mk_domain_compatible_rec(w, *ka, *kb);
+        if (!p) return nullptr;
+        pfs.push_back(p);
+    }
+    return w.tuple(pfs);
+}
+
+/// A `Layout` value whose congruence proof is re-established for the given shape/stride.
+const Def* layout_value(World& w, const Def* it, const Def* shape, const Def* stride) {
+    auto vsh = view(shape);
+    auto vst = view(stride);
+    if (!vsh || !vst) return nullptr;
+    auto pf = mk_congruent_rec(w, *vsh, *vst);
+    if (!pf) return nullptr;
+    return w.tuple({shape, stride, pf});
+}
+
+using Dim = std::pair<const Def*, const Def*>;
+
+bool collect_pairs(const View& sh, const View& st, std::vector<Dim>& out) {
+    if (sh.is_leaf) {
+        if (!st.is_leaf) return false;
+        out.emplace_back(sh.val, st.val);
+        return true;
+    }
+
+    if (st.is_leaf || sh.kids.size() != st.kids.size()) return false;
+    for (size_t i = 0; i != sh.kids.size(); ++i) {
+        auto ks = view(sh.kids[i]);
+        auto kt = view(st.kids[i]);
+        if (!ks || !kt || !collect_pairs(*ks, *kt, out)) return false;
+    }
+    return true;
+}
+
+/// Lean's `_coal_list`: drop unit dims and merge contiguous neighbours, right-to-left.
+std::optional<std::vector<Dim>> coal_list(World& w, const std::vector<Dim>& dims) {
+    std::vector<Dim> acc;
+    for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
+        auto [s, d] = *it;
+        if (acc.empty()) {
+            acc.emplace_back(s, d);
+            continue;
+        }
+
+        auto [ys, yd] = acc.front();
+        auto ls       = Lit::isa<u64>(s);
+        auto lys      = Lit::isa<u64>(ys);
+        if (!ls || !lys) return {};
+
+        if (*ls == 1) continue;
+        if (*lys == 1) {
+            acc.front() = Dim{s, d};
+            continue;
+        }
+
+        auto ld  = Lit::isa<u64>(d);
+        auto lyd = Lit::isa<u64>(yd);
+        if (!ld || !lyd) return {};
+
+        if (*lyd == *ls * *ld)
+            acc.front() = Dim{w.call(core::nat::mul, Defs{s, ys}), d};
+        else
+            acc.insert(acc.begin(), Dim{s, d});
+    }
+    return acc;
+}
+
+/// Lean's `_list_to_coal_layout`: a rank-1 layout, wrapped in a single child when it has >1 dim.
+const Def* coal_layout(World& w, const Def* it, const View& sh, const View& st) {
+    std::vector<Dim> dims;
+    if (!collect_pairs(sh, st, dims)) return nullptr;
+
+    auto coalesced = coal_list(w, dims);
+    if (!coalesced) return nullptr;
+    auto& ds = *coalesced;
+
+    if (ds.empty()) return layout_value(w, it, make_leaf(w, it, w.lit_nat(1)), make_leaf(w, it, w.lit_nat(1)));
+    if (ds.size() == 1) return layout_value(w, it, make_leaf(w, it, ds[0].first), make_leaf(w, it, ds[0].second));
+
+    DefVec shapes, strides;
+    for (auto [s, d] : ds) {
+        shapes.push_back(make_leaf(w, it, s));
+        strides.push_back(make_leaf(w, it, d));
+    }
+
+    DefVec one_shape, one_stride;
+    one_shape.push_back(make_nest(w, it, shapes));
+    one_stride.push_back(make_nest(w, it, strides));
+    return layout_value(w, it, make_nest(w, it, one_shape), make_nest(w, it, one_stride));
+}
+
+/// Lean's `coalesce`/`coalesce_s`: recurse into `input`, fully coalescing at every leaf.
+const Def* coalesce_rec(World& w, const Def* it, const View& sh, const View& st, const View& input) {
+    if (input.is_leaf) return coal_layout(w, it, sh, st);
+
+    if (sh.is_leaf || st.is_leaf || sh.kids.size() != input.kids.size()) return nullptr;
+
+    DefVec shapes, strides;
+    for (size_t i = 0; i != input.kids.size(); ++i) {
+        auto ks = view(sh.kids[i]);
+        auto kt = view(st.kids[i]);
+        auto ki = view(input.kids[i]);
+        if (!ks || !kt || !ki) return nullptr;
+        auto sub = coalesce_rec(w, it, *ks, *kt, *ki);
+        if (!sub) return nullptr;
+        shapes.push_back(sub->proj(3, 0));
+        strides.push_back(sub->proj(3, 1));
+    }
+    return layout_value(w, it, make_nest(w, it, shapes), make_nest(w, it, strides));
+}
+
 } // namespace
 
 const Def* normalize_coord_ty(const Def* type, const Def*, const Def* arg) {
@@ -213,9 +438,9 @@ const Def* normalize_idx_to_coord(const Def* type, const Def*, const Def* arg) {
 }
 
 const Def* normalize_coord_to_idx(const Def* type, const Def*, const Def* arg) {
-    auto& w          = type->world();
-    auto [shape, c]  = arg->projs<2>();
-    auto v           = view(shape);
+    auto& w         = type->world();
+    auto [shape, c] = arg->projs<2>();
+    auto v          = view(shape);
     if (!v) return {};
     auto nat = coord_to_idx_nat(w, *v, c);
     if (!nat) return {};
@@ -255,12 +480,146 @@ const Def* normalize_mk_congruent(const Def* type, const Def*, const Def* arg) {
 }
 
 const Def* normalize_crd2idx(const Def* type, const Def*, const Def* arg) {
-    auto& w         = type->world();
-    auto [l, c]     = arg->projs<2>();
-    auto vsh        = view(l->proj(3, 0));
-    auto vst        = view(l->proj(3, 1));
+    auto& w     = type->world();
+    auto [l, c] = arg->projs<2>();
+    auto vsh    = view(l->proj(3, 0));
+    auto vst    = view(l->proj(3, 1));
     if (!vsh || !vst) return {};
     return crd2idx_rec(w, *vsh, *vst, c);
+}
+
+const Def* normalize_num_of_elem(const Def* type, const Def*, const Def* arg) {
+    auto& w = type->world();
+    auto v  = view(arg);
+    if (!v) return {};
+    auto n = count_leaves(*v);
+    if (!n) return {};
+    return w.lit_nat(*n);
+}
+
+const Def* normalize_prefix_product(const Def* type, const Def*, const Def* arg) {
+    auto& w = type->world();
+    auto v  = view(arg);
+    if (!v) return {};
+    return prefix_product_rec(w, *v, w.lit_nat(1), arg->type());
+}
+
+const Def* normalize_flatten(const Def* type, const Def*, const Def* arg) {
+    auto& w = type->world();
+    auto v  = view(arg);
+    if (!v) return {};
+
+    DefVec leaves;
+    if (!collect_leaves(*v, leaves)) return {};
+    return w.tuple(leaves);
+}
+
+const Def* normalize_domain_compatible_ty(const Def* type, const Def*, const Def* arg) {
+    auto& w     = type->world();
+    auto [a, b] = arg->projs<2>();
+    auto va     = view(a);
+    auto vb     = view(b);
+    if (!va || !vb) return {};
+    return domain_compatible_ty(w, *va, *vb);
+}
+
+const Def* normalize_mk_domain_compatible(const Def* type, const Def*, const Def* arg) {
+    auto& w     = type->world();
+    auto [a, b] = arg->projs<2>();
+    auto va     = view(a);
+    auto vb     = view(b);
+    if (!va || !vb) return {};
+
+    auto ty = domain_compatible_ty(w, *va, *vb);
+    if (!ty) return {};
+    if (ty == w.type_bot()) a->blame("input is not domain-compatible with shape").bail();
+    return mk_domain_compatible_rec(w, *va, *vb);
+}
+
+const Def* normalize_pairs(const Def* type, const Def*, const Def* arg) {
+    auto& w  = type->world();
+    auto vsh = view(arg->proj(3, 0));
+    auto vst = view(arg->proj(3, 1));
+    if (!vsh || !vst) return {};
+
+    std::vector<Dim> dims;
+    if (!collect_pairs(*vsh, *vst, dims)) return {};
+
+    DefVec out;
+    for (auto [s, d] : dims)
+        out.push_back(w.tuple({s, d}));
+    return w.tuple(out);
+}
+
+const Def* normalize_range_size(const Def* type, const Def*, const Def* arg) {
+    auto& w  = type->world();
+    auto vsh = view(arg->proj(3, 0));
+    auto vst = view(arg->proj(3, 1));
+    if (!vsh || !vst) return {};
+
+    auto sz = size_of(w, *vsh);
+    if (!sz) return {};
+
+    auto cond  = w.call(core::ncmp::l, Defs{w.lit_nat(0), sz});
+    auto last  = w.call(core::nat::sub, Defs{sz, w.lit_nat(1)});
+    auto coord = build_coord(w, *vsh, last);
+    if (!coord) return {};
+    auto addr = crd2idx_rec(w, *vsh, *vst, coord);
+    if (!addr) return {};
+    return w.select(cond, w.call(core::nat::add, Defs{addr, w.lit_nat(1)}), w.lit_nat(0));
+}
+
+const Def* normalize_range(const Def* type, const Def*, const Def* arg) {
+    auto& w  = type->world();
+    auto vsh = view(arg->proj(3, 0));
+    auto vst = view(arg->proj(3, 1));
+    if (!vsh || !vst) return {};
+
+    auto sz = size_of(w, *vsh);
+    if (!sz) return {};
+    auto lsz = Lit::isa<u64>(sz);
+    if (!lsz || *lsz >= w.flags().scalarize_threshold) return {};
+
+    DefVec out;
+    for (u64 i = 0; i != *lsz; ++i) {
+        auto coord = build_coord(w, *vsh, w.lit_nat(i));
+        if (!coord) return {};
+        auto addr = crd2idx_rec(w, *vsh, *vst, coord);
+        if (!addr) return {};
+        out.push_back(addr);
+    }
+    return w.tuple(out);
+}
+
+const Def* normalize_concat(const Def* type, const Def*, const Def* arg) {
+    auto& w = type->world();
+
+    DefVec shapes, strides;
+    const Def* cur = arg;
+    while (true) {
+        auto inj = cur->isa<Inj>();
+        if (!inj) return {};
+        if (inj->index() == 0) break; // nil
+
+        auto payload = inj->value();
+        auto head    = payload->proj(2, 0);
+        shapes.push_back(head->proj(3, 0));
+        strides.push_back(head->proj(3, 1));
+        cur = payload->proj(2, 1);
+    }
+
+    auto it = type->proj(3, 0);
+    return layout_value(w, it, make_nest(w, it, shapes), make_nest(w, it, strides));
+}
+
+const Def* normalize_coalesce_checked(const Def* type, const Def*, const Def* arg) {
+    auto& w            = type->world();
+    auto [l, input, _] = arg->projs<3>();
+    auto vsh           = view(l->proj(3, 0));
+    auto vst           = view(l->proj(3, 1));
+    auto vin           = view(input);
+    if (!vsh || !vst || !vin) return {};
+    return coalesce_rec(w, type->proj(3, 0), *vsh, *vst, *vin);
 }
 
 MIM_layout_NORMALIZER_IMPL

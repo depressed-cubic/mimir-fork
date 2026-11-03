@@ -1,0 +1,40 @@
+// RUN: %mim %s
+//
+// The `TypeSystem/Layout.lean` operations that are not index <-> coordinate:
+// colex strides (`make`), leaf enumeration (`pairs`), the flat range and its
+// span, and the identity layout.
+plugin layout;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam it3n (a b: Nat) (c: layout.IntTuple): layout.IntTuple =
+    layout.IntTuple#nest (3, (layout.IntTuple#leaf a, layout.IntTuple#leaf b, c));
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+
+let sh = it3n (2, 3) (it2 (4, 5));
+
+// num_of_elem / prefix_product / flatten
+let _ = refly.struc.e (layout.num_of_elem sh, 4);
+let _ = refly.struc.e (layout.prefix_product sh, it3n (1, 2) (it2 (6, 24)));
+let _ = refly.struc.e (layout.flatten sh, (2, 3, 4, 5));
+
+// make is make_layout with the colex strides
+let _ = refly.struc.e (layout.make sh, layout.make_layout (sh, layout.prefix_product sh));
+
+// a sparse layout: shape [2, 3, [4, 5]], stride [2, 4, [12, 48]]
+let l: layout.Layout = layout.make_layout (sh, it3n (2, 4) (it2 (12, 48)));
+let _ = refly.struc.e (layout.layout_size l, 120);
+let _ = refly.struc.e (layout.pairs l, ((2, 2), (3, 4), (4, 12), (5, 48)));
+let _ = refly.struc.e (layout.range_size l, 239);
+
+// a compact rank-2 layout: shape (2, 3), stride (3, 1)
+let r: layout.Layout = layout.make_layout (it2 (2, 3), it2 (3, 1));
+let _ = refly.struc.e (layout.pairs r, ((2, 3), (3, 1)));
+let _ = refly.struc.e (layout.range_size r, 6);
+let _ = refly.struc.e (layout.range r, (0, 3, 1, 4, 2, 5));
+
+// id
+let _ = refly.struc.e (layout.id 4, l1 (4, 1));

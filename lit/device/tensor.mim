@@ -1,0 +1,23 @@
+// RUN: %mim %s
+//
+// The `Tensor.lean` dummy: a value-pointer device with a function state. The
+// `Tensor` type is the device's pointer to `range_size l` elements; `add` is
+// the elementwise sum at the logical index.
+plugin device;
+plugin layout;
+plugin core;
+plugin refly;
+
+let t1: device.Tensor device.dummy_device Nat (device.rank1 (4, 1)) = (1, 2, 3, 4);
+let t2: device.Tensor device.dummy_device Nat (device.rank1 (4, 1)) = (10, 20, 30, 40);
+let _ = refly.struc.e (t1, (1, 2, 3, 4));
+
+let out = device.add device.dummy_vadd (4, 1, 1) (λ (_: Nat): Nat = 0) t1 t2;
+let _ = refly.struc.e (out 0, 11);
+let _ = refly.struc.e (out 1, 22);
+let _ = refly.struc.e (out 2, 33);
+let _ = refly.struc.e (out 3, 44);
+
+// plain_tensor takes the initial contents.
+let (_, pt) = device.plain_tensor device.dummy_device (λ (_: Nat): Nat = 0) 4 (1, 2, 3, 4);
+let _ = refly.struc.e (pt, (1, 2, 3, 4));

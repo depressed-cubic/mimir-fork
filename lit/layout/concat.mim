@@ -1,0 +1,42 @@
+// RUN: %mim %s
+//
+// `Layout.concat` over the cons-list representation: nil, one, two, and nested
+// layouts. The result is a rank-`n` nest of the child shapes and strides.
+plugin layout;
+plugin core;
+plugin refly;
+
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam l2 (s0 d0 s1 d1: Nat): layout.Layout =
+    layout.make_layout (it2 (s0, s1), it2 (d0, d1));
+
+lam ll1 (a: layout.Layout): layout.LayoutList =
+    layout.LayoutList#cons (a, layout.LayoutList#nil);
+lam ll2 (a: layout.Layout) (b: layout.Layout): layout.LayoutList =
+    layout.LayoutList#cons (a, layout.LayoutList#cons (b, layout.LayoutList#nil));
+lam ll3 (a: layout.Layout) (b: layout.Layout) (c: layout.Layout): layout.LayoutList =
+    layout.LayoutList#cons (a, layout.LayoutList#cons (b, layout.LayoutList#cons (c, layout.LayoutList#nil)));
+
+// nil: a rank-0 nest, size 1
+let z: layout.Layout = layout.concat layout.LayoutList#nil;
+let _ = refly.struc.e (layout.layout_size z, 1);
+let _ = refly.struc.e (layout.pairs z, ());
+
+// one layout: wrapped as the single child of a rank-1 layout
+let a: layout.Layout = layout.make_layout (it2 (2, 3), it2 (3, 1));
+let one: layout.Layout = layout.concat (ll1 a);
+let _ = refly.struc.e (layout.pairs one, ((2, 3), (3, 1)));
+let _ = refly.struc.e (layout.layout_size one, 6);
+
+// two layouts: rank-2
+let b: layout.Layout = layout.make_layout (it2 (4, 5), it2 (5, 1));
+let two: layout.Layout = layout.concat (ll2 a b);
+let _ = refly.struc.e (layout.pairs two, ((2, 3), (3, 1), (4, 5), (5, 1)));
+let _ = refly.struc.e (layout.layout_size two, 120);
+
+// three nested layouts
+let c: layout.Layout = layout.make_layout (it2 (6, 7), it2 (7, 1));
+let three: layout.Layout = layout.concat (ll3 a b c);
+let _ = refly.struc.e (layout.pairs three,
+    ((2, 3), (3, 1), (4, 5), (5, 1), (6, 7), (7, 1)));
