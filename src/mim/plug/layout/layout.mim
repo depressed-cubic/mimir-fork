@@ -199,8 +199,18 @@ axm coalesce_checked: [l: Layout, input: IntTuple, pf: DomainCompatible (l#shape
 ///
 /// Coalesces `l` in the nesting of `input`: a leaf input flattens and coalesces
 /// the whole sub-layout into a rank-1 layout, while a nest recurses per child
-/// (Lean's `Layout.coalesce`). Unit dimensions are dropped, and adjacent
-/// dimensions merge when `outer.stride = inner.extent * inner.stride`.
+/// (Lean's `Layout.coalesce`). Unit dimensions are dropped when their extent is
+/// the literal `1`, and adjacent dimensions merge when
+/// `inner.stride = outer.extent * outer.stride`.
+///
+/// Both decisions are best effort, taken on the interned `Def` graph: an extent
+/// is dropped only when it is the literal `1`, and neighbours merge when
+/// `inner.stride = outer.extent * outer.stride` is decidable up to
+/// associativity/commutativity of `*`. A merge that cannot be decided keeps both
+/// dimensions, so the result is still a layout rather than a stuck call. The
+/// rewrite is therefore total for any `IntTuple` *constructor*; it stays stuck
+/// only when `input` is a runtime value, since `DomainCompatible` is a proof and
+/// not a computation.
 ///
 anx lam coalesce (l: Layout, input: IntTuple): Layout =
     coalesce_checked (l, input, mk_domain_compatible (l#shape, input));

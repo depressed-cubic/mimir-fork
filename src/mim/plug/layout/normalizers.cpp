@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -328,9 +330,71 @@ bool collect_pairs(const View& sh, const View& st, std::vector<Dim>& out) {
     return true;
 }
 
+/// The factors of a `core.nat.mul` tree. Multiplication on `Nat` is associative
+/// and commutative, so this is the canonical view for comparing product terms
+/// that the one-step `core.nat` normalizer left associated differently.
+void collect_factors(const Def* x, DefVec& out) {
+    if (auto m = Axm::isa(core::nat::mul, x)) {
+        auto [a, b] = m->arg()->projs<2>();
+        collect_factors(a->zonk(), out);
+        collect_factors(b->zonk(), out);
+    } else {
+        out.push_back(x->zonk());
+    }
+}
+
+/// Equality of two `Nat` terms up to associativity and commutativity of `*`.
+///
+/// `Def::cmp` only sees the shape of the `Def` DAG, so `(T*U)*s`, `T*(U*s)` and
+/// `U*(T*s)` are three different nodes. Flattening both sides into a factor
+/// multiset is sound (it is exactly AC-equality) and lets `coalesce` decide
+/// merges whose stride products were merely written with different parentheses.
+///
+/// The multiset is keyed by node identity: `World::unify` interns every `Def`,
+/// so two equal factors *are* the same pointer (`Def::cmp` itself short-circuits
+/// on `a == b`, as does `core::ncmp::e`). That keeps this linear, where a
+/// comparison-based match would be `n log n` at best — `Def::cmp` is only a
+/// partial order (`Cmp::U` for distinct mutables), so sorting factors needs the
+/// gid tiebreak that `Def::less` warns about.
+bool mul_equal(const Def* a, const Def* b) {
+    if (Def::cmp(a->zonk(), b->zonk()) == Def::Cmp::E) return true;
+
+    DefVec fa, fb;
+    collect_factors(a, fa);
+    collect_factors(b, fb);
+    if (fa.size() != fb.size()) return false;
+
+    std::unordered_map<const Def*, size_t> count;
+    count.reserve(fa.size());
+    for (auto x : fa) ++count[x];
+    for (auto y : fb) {
+        auto it = count.find(y);
+        if (it == count.end() || it->second == 0) return false;
+        --it->second;
+    }
+    return true; // equal sizes + every y consumed a distinct x
+}
+
 /// Lean's `_coal_list`: drop unit dims and merge contiguous neighbours, right-to-left.
-std::optional<std::vector<Dim>> coal_list(World& w, const std::vector<Dim>& dims) {
+///
+/// Best effort, and total: it never bails. An extent that is not *provably* `1`
+/// is kept rather than dropped (a kept unit dim adds `0` to every address and
+/// `1` to the size, so this is sound, only unoptimal), and two neighbours merge
+/// only when `y.stride = x.extent * x.stride` is *decided* on the interned `Def`
+/// graph (up to `*`-associativity/commutativity). Everything else is left
+/// unmerged — an uncoalesced layout is still a correct layout, whereas bailing
+/// out would leave a `layout.coalesce_checked` that no backend can lower.
+std::vector<Dim> coal_list(World& w, const std::vector<Dim>& dims) {
+    auto is_one = [](const Def* x) {
+        auto l = Lit::isa<u64>(x);
+        return l && *l == 1;
+    };
+
+    // Accumulated inner-to-outer and reversed once at the end, so the loop is
+    // linear: the Lean original conses onto a list, but a C++ vector would pay
+    // a shift per unmerged dim if the outer dims were inserted at the front.
     std::vector<Dim> acc;
+    acc.reserve(dims.size());
     for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
         auto [s, d] = *it;
         if (acc.empty()) {
@@ -338,26 +402,25 @@ std::optional<std::vector<Dim>> coal_list(World& w, const std::vector<Dim>& dims
             continue;
         }
 
-        auto [ys, yd] = acc.front();
-        auto ls       = Lit::isa<u64>(s);
-        auto lys      = Lit::isa<u64>(ys);
-        if (!ls || !lys) return {};
+        auto [ys, yd] = acc.back();
 
-        if (*ls == 1) continue;
-        if (*lys == 1) {
-            acc.front() = Dim{s, d};
+        if (is_one(s)) continue;
+        if (is_one(ys)) {
+            acc.back() = Dim{s, d};
             continue;
         }
 
-        auto ld  = Lit::isa<u64>(d);
-        auto lyd = Lit::isa<u64>(yd);
-        if (!ld || !lyd) return {};
-
-        if (*lyd == *ls * *ld)
-            acc.front() = Dim{w.call(core::nat::mul, Defs{s, ys}), d};
+        // `y.stride == x.extent * x.stride`, decided on the `Def` DAG up to
+        // `*`-associativity/commutativity: the graph cannot tell `(T*U)*s` from
+        // `U*(T*s)`, so `mul_equal` flattens both. Anything still undecidable
+        // (e.g. two distinct vars) keeps both dims.
+        auto product = w.call(core::nat::mul, Defs{s, d});
+        if (mul_equal(yd, product))
+            acc.back() = Dim{w.call(core::nat::mul, Defs{s, ys}), d};
         else
-            acc.insert(acc.begin(), Dim{s, d});
+            acc.emplace_back(s, d);
     }
+    std::reverse(acc.begin(), acc.end());
     return acc;
 }
 
@@ -366,9 +429,7 @@ const Def* coal_layout(World& w, const Def* it, const View& sh, const View& st) 
     std::vector<Dim> dims;
     if (!collect_pairs(sh, st, dims)) return nullptr;
 
-    auto coalesced = coal_list(w, dims);
-    if (!coalesced) return nullptr;
-    auto& ds = *coalesced;
+    auto ds = coal_list(w, dims);
 
     if (ds.empty()) return layout_value(w, it, make_leaf(w, it, w.lit_nat(1)), make_leaf(w, it, w.lit_nat(1)));
     if (ds.size() == 1) return layout_value(w, it, make_leaf(w, it, ds[0].first), make_leaf(w, it, ds[0].second));

@@ -1,0 +1,95 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// `coalesce` is best effort on symbolic extents and strides. Two decisions are
+// made per neighbour pair:
+//
+//   * drop the outer dim if its extent is the literal `1`;
+//   * merge if `inner.stride = outer.extent * outer.stride` is *decided* on the
+//     interned `Def` graph (`Def::cmp` == `Cmp::E`).
+//
+// Anything undecidable keeps both dims, so the rewrite still reduces to a
+// layout. It stays stuck only when `input` is a runtime value, because
+// `DomainCompatible` is a proof rather than a computation.
+//
+// The lambdas are named so that the printer's alphabetical order matches the
+// CHECK order below.
+plugin layout;
+plugin core;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam it3 (a b c: Nat): layout.IntTuple =
+    layout.IntTuple#nest (3, (layout.IntTuple#leaf a, layout.IntTuple#leaf b, layout.IntTuple#leaf c));
+lam it4 (a b c d: Nat): layout.IntTuple =
+    layout.IntTuple#nest (4, (layout.IntTuple#leaf a, layout.IntTuple#leaf b,
+                              layout.IntTuple#leaf c, layout.IntTuple#leaf d));
+lam t (a b: Nat): Nat = core.nat.add (a, b);
+lam m (a b: Nat): Nat = core.nat.mul (a, b);
+
+// Runtime-computed extents *and* strides: every factor of every stride product
+// is an application, so no Var-vs-App ordering can collapse the association.
+// `((T*U)*s)` and `U*(T*s)` are different Def nodes; AC-equality merges them.
+extern lam coalesced_ac (a b c d e f g h: Nat): layout.Layout =
+    layout.coalesce
+        (layout.make_layout
+            (it3 (t (a, b), t (c, d), t (e, f)),
+             it3 (t (g, h),
+                  core.nat.mul (t (a, b), t (g, h)),
+                  core.nat.mul (core.nat.mul (t (a, b), t (c, d)), t (g, h)))),
+         it1 (core.nat.mul (core.nat.mul (t (a, b), t (c, d)), t (e, f))));
+// CHECK-LABEL: extern lam coalesced_ac
+// CHECK-NOT: layout.coalesce_checked
+// CHECK: core.nat.add
+
+// Symbolic extents *and* strides, merged because `m = m * 1` is decidable
+// structurally: (m, n) : (1, m) flattens to (m*n) : 1.
+extern lam coalesced_flat (m n: Nat): layout.Layout =
+    layout.coalesce (layout.make_layout (it2 (m, n), it2 (1, m)), it1 (core.nat.mul (m, n)));
+// CHECK-LABEL: extern lam coalesced_flat
+// CHECK-NOT: layout.coalesce_checked
+// CHECK: core.nat.mul
+
+// Factor *order* only: the stride of the 4th dim is spelled T*(V*U) while the
+// rewrites build V*(T*U), so the two top-level operands differ and `Def::cmp`
+// alone cannot merge them — the factor multiset {T,U,V} does.
+extern lam coalesced_perm (a b c d e f g h: Nat): layout.Layout =
+    layout.coalesce
+        (layout.make_layout
+            (it4 (t (a, b), t (c, d), t (e, f), t (g, h)),
+             it4 (1, t (a, b), m (t (a, b), t (c, d)),
+                  m (t (a, b), m (t (e, f), t (c, d))))),
+         it1 (m (m (m (t (a, b), t (c, d)), t (e, f)), t (g, h))));
+// CHECK-LABEL: extern lam coalesced_perm
+// CHECK-NOT: layout.coalesce_checked
+
+// Same factor count, wrong multiset: T*(U*U) instead of T*(U*V) must be kept.
+extern lam kept_dup (a b c d e f g h: Nat): layout.Layout =
+    layout.coalesce
+        (layout.make_layout
+            (it4 (t (a, b), t (c, d), t (e, f), t (g, h)),
+             it4 (1, t (a, b), m (t (a, b), t (c, d)),
+                  m (t (a, b), m (t (c, d), t (c, d))))),
+         it1 (m (m (m (t (a, b), t (c, d)), t (e, f)), t (g, h))));
+// CHECK-LABEL: extern lam kept_dup
+// CHECK-NOT: layout.coalesce_checked
+
+// Literal extents, symbolic strides: `2*d = 2*d` needs no literals either.
+extern lam coalesced_scaled (d: Nat): layout.Layout =
+    layout.coalesce (layout.make_layout (it2 (2, 3), it2 (d, core.nat.mul (2, d))), it1 6);
+// CHECK-LABEL: extern lam coalesced_scaled
+// CHECK-NOT: layout.coalesce_checked
+
+// Undecidable merge: `d2 = 2*d1` holds only for some d1/d2, so both dims are
+// kept and the result is still a layout — not a stuck axiom call.
+extern lam kept_opaque (d1 d2: Nat): layout.Layout =
+    layout.coalesce (layout.make_layout (it2 (2, 3), it2 (d1, d2)), it1 6);
+// CHECK-LABEL: extern lam kept_opaque
+// CHECK-NOT: layout.coalesce_checked
+
+// The one irreducible stuck case: a runtime domain value.
+extern lam stuck_dynamic (m n: Nat, inp: layout.IntTuple): layout.Layout =
+    layout.coalesce (layout.make_layout (it2 (m, n), it2 (1, m)), inp);
+// CHECK-LABEL: extern lam stuck_dynamic
+// CHECK: layout.mk_domain_compatible
+// CHECK: layout.coalesce_checked
