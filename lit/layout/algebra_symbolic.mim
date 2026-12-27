@@ -1,0 +1,34 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// Symbolic typechecking of pure-MimIR `pair`, `Dividable`, `logical_divide`,
+// `Productable`, and `logical_product`, plus symbolic `compose` / `complement`.
+plugin layout;
+plugin core;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it4 (a b c d: Nat): layout.IntTuple =
+    layout.IntTuple#nest (4, (layout.IntTuple#leaf a, layout.IntTuple#leaf b,
+                              layout.IntTuple#leaf c, layout.IntTuple#leaf d));
+
+extern lam a_sym_pair (a: layout.Layout) (b: layout.Layout): layout.Layout =
+    layout.pair a b;
+// CHECK-LABEL: extern lam a_sym_pair
+
+extern lam b_sym_div (a: layout.Layout) (b: layout.Layout) (pf: layout.Dividable a b): layout.Layout =
+    layout.logical_divide_checked a b pf;
+// CHECK-LABEL: extern lam b_sym_div
+// CHECK: layout.complement_checked
+// CHECK: layout.compose_checked
+
+extern lam c_sym_prod (a: layout.Layout) (b: layout.Layout) (pf: layout.Productable a b): layout.Layout =
+    layout.logical_product_checked a b pf;
+// CHECK-LABEL: extern lam c_sym_prod
+// CHECK: layout.complement_checked
+// CHECK: layout.compose_checked
+
+extern lam d_sym_stride_compose (w x y z: Nat): layout.Layout =
+    layout.compose (layout.make_layout (it4 (3, 6, 2, 8), it4 (w, x, y, z)))
+                   (layout.make_layout (it1 4, it1 72));
+// CHECK-LABEL: extern lam d_sym_stride_compose
+// CHECK-NOT: layout.compose_checked
+// CHECK: core.nat.mul

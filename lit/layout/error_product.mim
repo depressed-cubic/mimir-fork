@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+
+let bad = layout.logical_product
+    (layout.make_layout (it1 4, it1 2))
+    (layout.make_layout (it1 3, it1 1));
+// CHECK: error: layout is not complementable to bound

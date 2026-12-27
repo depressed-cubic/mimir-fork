@@ -1,0 +1,12 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+
+let bad = layout.compose
+    (layout.make_layout (it2 (4, 6), it2 (1, 4)))
+    (layout.make_layout (it1 3, it1 3));
+// CHECK: error: layouts are not composable

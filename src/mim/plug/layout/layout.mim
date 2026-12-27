@@ -220,3 +220,170 @@ anx lam coalesce (l: Layout, input: IntTuple): Layout =
 /// The identity layout of `n` contiguous elements (Lean's `Layout.id`).
 ///
 anx lam id (n: Nat): Layout = make_layout (IntTuple#leaf n, IntTuple#leaf 1);
+
+/// ### pair
+///
+/// Bundles two layouts as the two modes of a rank-2 layout `⟨a, b⟩` (Lean's
+/// `Layout.pair`). Defined in pure MimIR: `Congruent` reduces structurally on
+/// `nest`, so no normalizer is needed. Curried so each `Layout` argument is
+/// checked as a dependent `Sigma` rather than coerced inside `«2; Layout»`.
+///
+anx lam pair (a: Layout) (b: Layout): Layout =
+    (IntTuple#nest (2, (a#shape, b#shape)),
+     IntTuple#nest (2, (a#stride, b#stride)),
+     (a#pf, b#pf));
+///
+/// ## Composition
+///
+/// ### StrideDiv
+///
+/// CuTe Eq. (20) stride divisibility: every prefix product of `shape` (and its
+/// total size) either divides `d` or is divided by `d`.
+///
+axm StrideDiv: [IntTuple, Nat] → *, normalize_stride_div_ty;
+///
+/// ### mk_stride_div
+///
+/// The canonical inhabitant of `StrideDiv (shape, d)`.
+///
+axm mk_stride_div: [shape: IntTuple, d: Nat] → StrideDiv (shape, d), normalize_mk_stride_div;
+///
+/// ### ShapeDiv
+///
+/// CuTe Eq. (21) shape divisibility: for every leaf prefix product `p` of
+/// `shape`, either `d > p` or `(p / d) ∣ s`, and `s * d ≤ size shape ∨ s ≤ 1`.
+///
+axm ShapeDiv: [IntTuple, Nat, Nat] → *, normalize_shape_div_ty;
+///
+/// ### mk_shape_div
+///
+/// The canonical inhabitant of `ShapeDiv (shape, s, d)`.
+///
+axm mk_shape_div: [shape: IntTuple, s: Nat, d: Nat] → ShapeDiv (shape, s, d), normalize_mk_shape_div;
+///
+/// ### Composable
+///
+/// Admissibility predicate for `compose a b`: at each leaf `(s, d)` of `b`,
+/// `StrideDiv (a#shape, d)` and `ShapeDiv (a#shape, s, d)` hold (Lean's
+/// `Layout.composable`). Curried so `b` is checked as a dependent `Sigma`.
+///
+axm Composable: [a: Layout] → [b: Layout] → *, normalize_composable_ty;
+///
+/// ### mk_composable
+///
+/// The canonical inhabitant of `Composable a b`.
+///
+axm mk_composable: [a: Layout] → [b: Layout] → Composable a b, normalize_mk_composable;
+///
+/// ### compose_checked
+///
+/// Composes `a` with `b` given an explicit `Composable a b` proof. Each leaf
+/// `(s, d)` of `b` divides `a` by granularity `d` (CuTe §3.3 `_delta`) and
+/// truncates the resulting shape down to `s`.
+///
+axm compose_checked: [a: Layout] → [b: Layout] → [pf: Composable a b] → Layout, normalize_compose_checked;
+///
+/// ### compose
+///
+/// Composes `a` with `b`, discharging `Composable a b` with `mk_composable`.
+///
+anx lam compose (a: Layout) (b: Layout): Layout = compose_checked a b (mk_composable a b);
+///
+/// ## Complement
+///
+/// ### Complementable
+///
+/// CuTe Eq. (24) divisibility chain for `complement (a, m)` (Lean's
+/// `Layout.complementable`).
+///
+axm Complementable: [Layout, Nat] → *, normalize_complementable_ty;
+///
+/// ### mk_complementable
+///
+/// The canonical inhabitant of `Complementable (a, m)`.
+///
+axm mk_complementable: [a: Layout, m: Nat] → Complementable (a, m), normalize_mk_complementable;
+///
+/// ### complement_checked
+///
+/// Computes the coalesced rank-1 complement of `a` up to bound `m`, given an
+/// explicit `Complementable (a, m)` proof.
+///
+axm complement_checked: [a: Layout, m: Nat, pf: Complementable (a, m)] → Layout, normalize_complement_checked;
+///
+/// ### complement
+///
+/// Computes the complement of `a` up to bound `m`, discharging
+/// `Complementable (a, m)` with `mk_complementable`.
+///
+anx lam complement (a: Layout, m: Nat): Layout = complement_checked (a, m, mk_complementable (a, m));
+///
+/// ## Logical Divide & Product (pure MimIR)
+///
+/// ### Dividable
+///
+/// Admissibility predicate for `logical_divide a b` (CuTe §3.5): `b` is
+/// complementable up to `size a`, and `a` is composable with
+/// `⟨b, complement(b, size a)⟩`.
+///
+anx lam Dividable (a: Layout) (b: Layout): * =
+    [pf_comp: Complementable (b, layout_size a),
+     pf_cmp:  Composable a (pair b (complement_checked (b, layout_size a, pf_comp)))];
+///
+/// ### mk_dividable
+///
+/// Constructs the dependent proof pair for `Dividable a b`.
+///
+anx lam mk_dividable (a: Layout) (b: Layout): Dividable a b =
+    let pf_comp = mk_complementable (b, layout_size a);
+    (pf_comp, mk_composable a (pair b (complement_checked (b, layout_size a, pf_comp))));
+///
+/// ### logical_divide_checked
+///
+/// Logical division `a ⊘ b = a ∘ ⟨b, complement(b, size a)⟩` (pure MimIR).
+///
+anx lam logical_divide_checked (a: Layout) (b: Layout) (pf: Dividable a b): Layout =
+    compose_checked a (pair b (complement_checked (b, layout_size a, pf#0₂))) pf#1₂;
+///
+/// ### logical_divide
+///
+/// Logical division, discharging `Dividable a b` with `mk_dividable`.
+///
+anx lam logical_divide (a: Layout) (b: Layout): Layout =
+    logical_divide_checked a b (mk_dividable a b);
+///
+/// ### Productable
+///
+/// Admissibility predicate for `logical_product a b` (CuTe §3.6): `a` is
+/// complementable up to `size a * range_size b`, and that complement is
+/// composable with `b`.
+///
+anx lam Productable (a: Layout) (b: Layout): * =
+    let m = core.nat.mul (layout_size a, range_size b);
+    [pf_comp: Complementable (a, m),
+     pf_cmp:  Composable (complement_checked (a, m, pf_comp)) b];
+///
+/// ### mk_productable
+///
+/// Constructs the dependent proof pair for `Productable a b`.
+///
+anx lam mk_productable (a: Layout) (b: Layout): Productable a b =
+    let m = core.nat.mul (layout_size a, range_size b);
+    let pf_comp = mk_complementable (a, m);
+    (pf_comp, mk_composable (complement_checked (a, m, pf_comp)) b);
+///
+/// ### logical_product_checked
+///
+/// Logical product `a ⊗ b = ⟨a, complement(a, size a * range_size b) ∘ b⟩`
+/// (pure MimIR).
+///
+anx lam logical_product_checked (a: Layout) (b: Layout) (pf: Productable a b): Layout =
+    let m = core.nat.mul (layout_size a, range_size b);
+    pair a (compose_checked (complement_checked (a, m, pf#0₂)) b pf#1₂);
+///
+/// ### logical_product
+///
+/// Logical product, discharging `Productable a b` with `mk_productable`.
+///
+anx lam logical_product (a: Layout) (b: Layout): Layout =
+    logical_product_checked a b (mk_productable a b);

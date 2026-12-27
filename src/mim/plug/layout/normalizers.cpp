@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <limits>
+#include <numeric>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -130,18 +132,17 @@ const Def* erase_rec(World& w, const Def* it, const View& v, const Def* c) {
 }
 
 /// `Congruent a b` as a type: `[]` (unit) when congruent, `⊥` when not.
+/// Reduces one level on `nest` even when children are symbolic so `pair`
+/// typechecks in pure MimIR.
 const Def* congruent_ty(World& w, const View& a, const View& b) {
     if (a.is_leaf != b.is_leaf) return w.type_bot();
     if (a.is_leaf) return w.sigma();
     if (a.kids.size() != b.kids.size()) return w.type_bot();
 
     DefVec tys;
+    tys.reserve(a.kids.size());
     for (size_t i = 0; i != a.kids.size(); ++i) {
-        auto ka = view(a.kids[i]);
-        auto kb = view(b.kids[i]);
-        if (!ka || !kb) return nullptr;
-        auto t = congruent_ty(w, *ka, *kb);
-        if (!t) return nullptr;
+        auto t = w.app(w.annex<Congruent>(), Defs{a.kids[i], b.kids[i]});
         if (t == w.type_bot()) return t;
         tys.push_back(t);
     }
@@ -424,13 +425,9 @@ std::vector<Dim> coal_list(World& w, const std::vector<Dim>& dims) {
     return acc;
 }
 
-/// Lean's `_list_to_coal_layout`: a rank-1 layout, wrapped in a single child when it has >1 dim.
-const Def* coal_layout(World& w, const Def* it, const View& sh, const View& st) {
-    std::vector<Dim> dims;
-    if (!collect_pairs(sh, st, dims)) return nullptr;
-
-    auto ds = coal_list(w, dims);
-
+/// Builds a rank-1 layout from already-coalesced `(extent, stride)` pairs,
+/// wrapping in a single child when there is more than one dimension.
+const Def* dims_to_coal_layout(World& w, const Def* it, const std::vector<Dim>& ds) {
     if (ds.empty()) return layout_value(w, it, make_leaf(w, it, w.lit_nat(1)), make_leaf(w, it, w.lit_nat(1)));
     if (ds.size() == 1) return layout_value(w, it, make_leaf(w, it, ds[0].first), make_leaf(w, it, ds[0].second));
 
@@ -444,6 +441,14 @@ const Def* coal_layout(World& w, const Def* it, const View& sh, const View& st) 
     one_shape.push_back(make_nest(w, it, shapes));
     one_stride.push_back(make_nest(w, it, strides));
     return layout_value(w, it, make_nest(w, it, one_shape), make_nest(w, it, one_stride));
+}
+
+/// Lean's `_list_to_coal_layout`: a rank-1 layout, wrapped in a single child when it has >1 dim.
+const Def* coal_layout(World& w, const Def* it, const View& sh, const View& st) {
+    std::vector<Dim> dims;
+    if (!collect_pairs(sh, st, dims)) return nullptr;
+
+    return dims_to_coal_layout(w, it, coal_list(w, dims));
 }
 
 /// Lean's `coalesce`/`coalesce_s`: recurse into `input`, fully coalescing at every leaf.
@@ -464,6 +469,241 @@ const Def* coalesce_rec(World& w, const Def* it, const View& sh, const View& st,
         strides.push_back(sub->proj(3, 1));
     }
     return layout_value(w, it, make_nest(w, it, shapes), make_nest(w, it, strides));
+}
+
+/// Lean-exact `Nat` divisibility and division (total on zero).
+bool nat_dvd(u64 a, u64 b) { return a == 0 ? b == 0 : b % a == 0; }
+u64 nat_div(u64 a, u64 b) { return b == 0 ? 0 : a / b; }
+
+/// Overflow-checked unsigned multiplication.
+std::optional<u64> checked_mul(u64 a, u64 b) {
+    if (a != 0 && b > std::numeric_limits<u64>::max() / a) return {};
+    return a * b;
+}
+
+/// Collects literal leaf extents left-to-right; returns `false` if any leaf is symbolic.
+bool collect_lit_leaves(const View& v, std::vector<u64>& out) {
+    if (v.is_leaf) {
+        auto l = Lit::isa<u64>(v.val);
+        if (!l) return false;
+        out.push_back(*l);
+        return true;
+    }
+
+    for (auto k : v.kids) {
+        auto kv = view(k);
+        if (!kv || !collect_lit_leaves(*kv, out)) return false;
+    }
+    return true;
+}
+
+/// `StrideDiv (shape, d)` as a type: `[]` when valid, `⊥` when violated, `nullptr` when stuck.
+const Def* stride_div_ty(World& w, const View& vsh, const Def* d_def) {
+    auto ld = Lit::isa<u64>(d_def);
+    if (!ld) return nullptr;
+
+    std::vector<u64> leaves;
+    if (!collect_lit_leaves(vsh, leaves)) return nullptr;
+
+    u64 p = 1;
+    for (u64 s : leaves) {
+        if (!nat_dvd(p, *ld) && !nat_dvd(*ld, p)) return w.type_bot();
+        auto np = checked_mul(p, s);
+        if (!np) return nullptr;
+        p = *np;
+    }
+    if (!nat_dvd(p, *ld) && !nat_dvd(*ld, p)) return w.type_bot();
+    return w.sigma();
+}
+
+/// `ShapeDiv (shape, s, d)` as a type: `[]` when valid, `⊥` when violated, `nullptr` when stuck.
+const Def* shape_div_ty(World& w, const View& vsh, const Def* s_def, const Def* d_def) {
+    auto ls = Lit::isa<u64>(s_def);
+    auto ld = Lit::isa<u64>(d_def);
+    if (!ls || !ld) return nullptr;
+
+    std::vector<u64> leaves;
+    if (!collect_lit_leaves(vsh, leaves)) return nullptr;
+
+    u64 p = 1;
+    for (u64 ext : leaves) {
+        if (!(*ld > p) && !nat_dvd(nat_div(p, *ld), *ls)) return w.type_bot();
+        auto np = checked_mul(p, ext);
+        if (!np) return nullptr;
+        p = *np;
+    }
+    u64 total = p;
+    if (!(*ls <= 1 || *ld == 0 || *ls <= total / *ld)) return w.type_bot();
+    return w.sigma();
+}
+
+/// `Composable (a, b)` as a type; reduces structurally on `nest`.
+const Def* composable_ty(World& w, const Def* a, const View& vb_sh, const View& vb_st, const Def* b_pf) {
+    if (vb_sh.is_leaf != vb_st.is_leaf) return w.type_bot();
+    if (vb_sh.is_leaf) {
+        auto t1 = w.app(w.annex<StrideDiv>(), Defs{a->proj(3, 0), vb_st.val});
+        auto t2 = w.app(w.annex<ShapeDiv>(), Defs{a->proj(3, 0), vb_sh.val, vb_st.val});
+        if (t1 == w.type_bot() || t2 == w.type_bot()) return w.type_bot();
+        return w.sigma({t1, t2});
+    }
+    if (vb_sh.kids.size() != vb_st.kids.size()) return w.type_bot();
+
+    DefVec tys;
+    tys.reserve(vb_sh.kids.size());
+    for (size_t i = 0; i != vb_sh.kids.size(); ++i) {
+        auto child_b = w.tuple({vb_sh.kids[i], vb_st.kids[i], b_pf->proj(vb_sh.kids.size(), i)});
+        auto t       = w.app(w.app(w.annex<Composable>(), a), child_b);
+        if (t == w.type_bot()) return t;
+        tys.push_back(t);
+    }
+    return w.sigma(tys);
+}
+
+/// Canonical inhabitant of `Composable (a, b)`; returns `nullptr` while any sub-check is stuck.
+const Def* mk_composable_rec(World& w, const Def* a, const View& vb_sh, const View& vb_st, const Def* b_pf) {
+    if (vb_sh.is_leaf != vb_st.is_leaf) return nullptr;
+    if (vb_sh.is_leaf) {
+        auto va_sh = view(a->proj(3, 0));
+        if (!va_sh) return nullptr;
+        auto t1 = stride_div_ty(w, *va_sh, vb_st.val);
+        auto t2 = shape_div_ty(w, *va_sh, vb_sh.val, vb_st.val);
+        if (!t1 || !t2 || t1 == w.type_bot() || t2 == w.type_bot()) return nullptr;
+        return w.tuple({w.tuple(), w.tuple()});
+    }
+    if (vb_sh.kids.size() != vb_st.kids.size()) return nullptr;
+
+    DefVec pfs;
+    pfs.reserve(vb_sh.kids.size());
+    for (size_t i = 0; i != vb_sh.kids.size(); ++i) {
+        auto ks = view(vb_sh.kids[i]);
+        auto kt = view(vb_st.kids[i]);
+        if (!ks || !kt) return nullptr;
+        auto p = mk_composable_rec(w, a, *ks, *kt, b_pf->proj(vb_sh.kids.size(), i));
+        if (!p) return nullptr;
+        pfs.push_back(p);
+    }
+    return w.tuple(pfs);
+}
+
+/// Walks `a`'s shape/stride tree left-to-right, applying `_delta d_cur` and
+/// truncating extents by `s_cur`. `a`'s shape leaves must be literals; stride
+/// leaves may be arbitrary `Def`s.
+bool comp_leaf_rec(World& w,
+                   const Def* it,
+                   const View& ash,
+                   const View& ast,
+                   u64& d_cur,
+                   u64& s_cur,
+                   const Def*& out_sh,
+                   const Def*& out_st) {
+    if (ash.is_leaf) {
+        if (!ast.is_leaf) return false;
+        auto s_lit = Lit::isa<u64>(ash.val);
+        if (!s_lit) return false;
+
+        u64 k         = std::gcd(*s_lit, d_cur);
+        u64 s1        = (k == 0) ? 0 : (*s_lit / k);
+        const Def* d1 = w.call(core::nat::mul, Defs{ast.val, w.lit_nat(d_cur)});
+        d_cur         = (k == 0) ? 0 : (d_cur / k);
+
+        u64 s2;
+        if (s_cur == 0 || s1 == 0) {
+            s2    = 0;
+            s_cur = 1;
+        } else if (s1 <= s_cur) {
+            s2    = s1;
+            s_cur = s_cur / s1;
+        } else {
+            s2    = s_cur;
+            s_cur = 1;
+        }
+
+        out_sh = make_leaf(w, it, w.lit_nat(s2));
+        out_st = make_leaf(w, it, d1);
+        return true;
+    }
+
+    if (ast.is_leaf || ash.kids.size() != ast.kids.size()) return false;
+    DefVec shapes, strides;
+    shapes.reserve(ash.kids.size());
+    strides.reserve(ash.kids.size());
+    for (size_t i = 0; i != ash.kids.size(); ++i) {
+        auto ks = view(ash.kids[i]);
+        auto kt = view(ast.kids[i]);
+        if (!ks || !kt) return false;
+        const Def* csh = nullptr;
+        const Def* cst = nullptr;
+        if (!comp_leaf_rec(w, it, *ks, *kt, d_cur, s_cur, csh, cst)) return false;
+        shapes.push_back(csh);
+        strides.push_back(cst);
+    }
+    out_sh = make_nest(w, it, shapes);
+    out_st = make_nest(w, it, strides);
+    return true;
+}
+
+/// Composes `a` with `b` recursively across `b`'s nesting.
+const Def* compose_rec(World& w, const Def* it, const View& ash, const View& ast, const View& bsh, const View& bst) {
+    if (bsh.is_leaf != bst.is_leaf) return nullptr;
+    if (bsh.is_leaf) {
+        auto ls = Lit::isa<u64>(bsh.val);
+        auto ld = Lit::isa<u64>(bst.val);
+        if (!ls || !ld) return nullptr;
+
+        u64 d_cur      = *ld;
+        u64 s_cur      = *ls;
+        const Def* osh = nullptr;
+        const Def* ost = nullptr;
+        if (!comp_leaf_rec(w, it, ash, ast, d_cur, s_cur, osh, ost)) return nullptr;
+        return layout_value(w, it, osh, ost);
+    }
+
+    if (bsh.kids.size() != bst.kids.size()) return nullptr;
+    DefVec shapes, strides;
+    shapes.reserve(bsh.kids.size());
+    strides.reserve(bsh.kids.size());
+    for (size_t i = 0; i != bsh.kids.size(); ++i) {
+        auto kbs = view(bsh.kids[i]);
+        auto kbt = view(bst.kids[i]);
+        if (!kbs || !kbt) return nullptr;
+        auto sub = compose_rec(w, it, ash, ast, *kbs, *kbt);
+        if (!sub) return nullptr;
+        shapes.push_back(sub->proj(3, 0));
+        strides.push_back(sub->proj(3, 1));
+    }
+    return layout_value(w, it, make_nest(w, it, shapes), make_nest(w, it, strides));
+}
+
+/// Extracts literal `(extent, stride)` leaves, drops `s == 1` and `d == 0`, and
+/// stably sorts ascending by stride (Lean's `_sort_by_stride`).
+std::optional<std::vector<std::pair<u64, u64>>> extract_sorted_active_dims(const View& ash, const View& ast) {
+    std::vector<Dim> raw;
+    if (!collect_pairs(ash, ast, raw)) return {};
+
+    std::vector<std::pair<u64, u64>> active;
+    active.reserve(raw.size());
+    for (auto [s_def, d_def] : raw) {
+        auto ls = Lit::isa<u64>(s_def);
+        auto ld = Lit::isa<u64>(d_def);
+        if (!ls || !ld) return {};
+        if (*ls == 1 || *ld == 0) continue;
+        active.emplace_back(*ls, *ld);
+    }
+
+    std::stable_sort(active.begin(), active.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+    return active;
+}
+
+/// Evaluates `Complementable (a, m)`: returns `true`/`false` if decided, `std::nullopt` on overflow.
+std::optional<bool> check_complement_div(const std::vector<std::pair<u64, u64>>& active, u64 m) {
+    u64 cur = 1;
+    for (auto [s, d] : active) {
+        if (cur == 0 || s == 0 || !nat_dvd(cur, d)) return false;
+        auto next = checked_mul(s, d);
+        if (!next) return {};
+        cur = *next;
+    }
+    return cur > 0 && nat_dvd(cur, m) && m > 0;
 }
 
 } // namespace
@@ -681,6 +921,138 @@ const Def* normalize_coalesce_checked(const Def* type, const Def*, const Def* ar
     auto vin           = view(input);
     if (!vsh || !vst || !vin) return {};
     return coalesce_rec(w, type->proj(3, 0), *vsh, *vst, *vin);
+}
+
+const Def* normalize_stride_div_ty(const Def* type, const Def*, const Def* arg) {
+    auto& w         = type->world();
+    auto [shape, d] = arg->projs<2>();
+    auto vsh        = view(shape);
+    if (!vsh) return {};
+    return stride_div_ty(w, *vsh, d);
+}
+
+const Def* normalize_mk_stride_div(const Def* type, const Def*, const Def* arg) {
+    auto& w         = type->world();
+    auto [shape, d] = arg->projs<2>();
+    auto vsh        = view(shape);
+    if (!vsh) return {};
+
+    auto ty = stride_div_ty(w, *vsh, d);
+    if (!ty) return {};
+    if (ty == w.type_bot()) shape->blame("stride does not satisfy stride divisibility").bail();
+    return w.tuple();
+}
+
+const Def* normalize_shape_div_ty(const Def* type, const Def*, const Def* arg) {
+    auto& w            = type->world();
+    auto [shape, s, d] = arg->projs<3>();
+    auto vsh           = view(shape);
+    if (!vsh) return {};
+    return shape_div_ty(w, *vsh, s, d);
+}
+
+const Def* normalize_mk_shape_div(const Def* type, const Def*, const Def* arg) {
+    auto& w            = type->world();
+    auto [shape, s, d] = arg->projs<3>();
+    auto vsh           = view(shape);
+    if (!vsh) return {};
+
+    auto ty = shape_div_ty(w, *vsh, s, d);
+    if (!ty) return {};
+    if (ty == w.type_bot()) shape->blame("shape and stride do not satisfy shape divisibility").bail();
+    return w.tuple();
+}
+
+const Def* normalize_composable_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto& w    = type->world();
+    auto a     = callee->as<App>()->arg();
+    auto b     = arg;
+    auto vb_sh = view(b->proj(3, 0));
+    auto vb_st = view(b->proj(3, 1));
+    if (!vb_sh || !vb_st) return {};
+    return composable_ty(w, a, *vb_sh, *vb_st, b->proj(3, 2));
+}
+
+const Def* normalize_mk_composable(const Def* type, const Def* callee, const Def* arg) {
+    auto& w    = type->world();
+    auto a     = callee->as<App>()->arg();
+    auto b     = arg;
+    auto vb_sh = view(b->proj(3, 0));
+    auto vb_st = view(b->proj(3, 1));
+    if (!vb_sh || !vb_st) return {};
+
+    auto ty = composable_ty(w, a, *vb_sh, *vb_st, b->proj(3, 2));
+    if (ty == w.type_bot()) a->blame("layouts are not composable").bail();
+    return mk_composable_rec(w, a, *vb_sh, *vb_st, b->proj(3, 2));
+}
+
+const Def* normalize_compose_checked(const Def* type, const Def* callee, const Def*) {
+    auto& w      = type->world();
+    auto [a, b]  = callee->as<App>()->uncurry_args<2>();
+    auto va_sh   = view(a->proj(3, 0));
+    auto va_st   = view(a->proj(3, 1));
+    auto vb_sh   = view(b->proj(3, 0));
+    auto vb_st   = view(b->proj(3, 1));
+    if (!va_sh || !va_st || !vb_sh || !vb_st) return {};
+    return compose_rec(w, type->proj(3, 0), *va_sh, *va_st, *vb_sh, *vb_st);
+}
+
+const Def* normalize_complementable_ty(const Def* type, const Def*, const Def* arg) {
+    auto& w     = type->world();
+    auto [a, m] = arg->projs<2>();
+    auto lm     = Lit::isa<u64>(m);
+    auto va_sh  = view(a->proj(3, 0));
+    auto va_st  = view(a->proj(3, 1));
+    if (!lm || !va_sh || !va_st) return {};
+
+    auto active = extract_sorted_active_dims(*va_sh, *va_st);
+    if (!active) return {};
+    auto ok = check_complement_div(*active, *lm);
+    if (!ok) return {};
+    return *ok ? w.sigma() : w.type_bot();
+}
+
+const Def* normalize_mk_complementable(const Def* type, const Def*, const Def* arg) {
+    auto& w     = type->world();
+    auto [a, m] = arg->projs<2>();
+    auto lm     = Lit::isa<u64>(m);
+    auto va_sh  = view(a->proj(3, 0));
+    auto va_st  = view(a->proj(3, 1));
+    if (!lm || !va_sh || !va_st) return {};
+
+    auto active = extract_sorted_active_dims(*va_sh, *va_st);
+    if (!active) return {};
+    auto ok = check_complement_div(*active, *lm);
+    if (!ok) return {};
+    if (!*ok) a->blame("layout is not complementable to bound").bail();
+    return w.tuple();
+}
+
+const Def* normalize_complement_checked(const Def* type, const Def*, const Def* arg) {
+    auto& w        = type->world();
+    auto [a, m, _] = arg->projs<3>();
+    auto lm        = Lit::isa<u64>(m);
+    auto va_sh     = view(a->proj(3, 0));
+    auto va_st     = view(a->proj(3, 1));
+    if (!lm || !va_sh || !va_st) return {};
+
+    auto active = extract_sorted_active_dims(*va_sh, *va_st);
+    if (!active) return {};
+
+    std::vector<Dim> raw_gaps;
+    raw_gaps.reserve(active->size() + 1);
+    u64 cur = 1;
+    for (auto [s, d] : *active) {
+        if (cur == 0 || s == 0 || !nat_dvd(cur, d)) return {};
+        raw_gaps.emplace_back(w.lit_nat(d / cur), w.lit_nat(cur));
+        auto next = checked_mul(s, d);
+        if (!next) return {};
+        cur = *next;
+    }
+    if (cur == 0 || *lm == 0 || !nat_dvd(cur, *lm)) return {};
+    raw_gaps.emplace_back(w.lit_nat(*lm / cur), w.lit_nat(cur));
+
+    return dims_to_coal_layout(w, type->proj(3, 0), coal_list(w, raw_gaps));
 }
 
 MIM_layout_NORMALIZER_IMPL

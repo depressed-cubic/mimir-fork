@@ -1,0 +1,40 @@
+// RUN: %mim %s
+//
+// Pure-MimIR `logical_divide` and `logical_product` matching the concrete
+// cases in `TypeSystem/LayoutComplement.lean` (no normalizers for either op).
+plugin layout;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+lam l2 (s0 s1: Nat) (d0 d1: Nat): layout.Layout = layout.make_layout (it2 (s0, s1), it2 (d0, d1));
+
+// 1. logical_divide ((4, 6):(1, 4)) (3:4)
+let d1 = layout.logical_divide (l2 (4, 6) (1, 4)) (l1 (3, 4));
+let _ = refly.struc.e (layout.layout_size d1, 24);
+let _ = refly.struc.e (layout.pairs d1, ((1, 4), (3, 4), (4, 1), (1, 4), (1, 12), (2, 12)));
+
+// 2. logical_product (2:1) (3:1)
+let p1 = layout.logical_product (l1 (2, 1)) (l1 (3, 1));
+let _ = refly.struc.e (layout.layout_size p1, 6);
+let _ = refly.struc.e (layout.pairs p1, ((2, 1), (3, 2)));
+let _ = refly.struc.e (layout.range p1, (0, 1, 2, 3, 4, 5));
+
+// 3. logical_product (2:2) (4:1)
+let p2 = layout.logical_product (l1 (2, 2)) (l1 (4, 1));
+let _ = refly.struc.e (layout.layout_size p2, 8);
+let _ = refly.struc.e (layout.pairs p2, ((2, 2), (2, 1), (2, 4)));
+let _ = refly.struc.e (layout.range p2, (0, 2, 1, 3, 4, 6, 5, 7));
+
+// 4. logical_product ((4, 2):(0, 1)) (3:1)
+let p3 = layout.logical_product (l2 (4, 2) (0, 1)) (l1 (3, 1));
+let _ = refly.struc.e (layout.layout_size p3, 24);
+let _ = refly.struc.e (layout.pairs p3, ((4, 0), (2, 1), (3, 2)));
+
+// 5. logical_product ((4, 2):(0, 2)) (4:1)
+let p4 = layout.logical_product (l2 (4, 2) (0, 2)) (l1 (4, 1));
+let _ = refly.struc.e (layout.layout_size p4, 32);
+let _ = refly.struc.e (layout.pairs p4, ((4, 0), (2, 2), (2, 1), (2, 4)));

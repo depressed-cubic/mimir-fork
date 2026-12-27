@@ -1,0 +1,52 @@
+// RUN: %mim %s
+//
+// `Layout.compose` with `s`-truncation (CuTe §3.3), `StrideDiv`, `ShapeDiv`,
+// and `Composable`: leaf composition, symbolic strides, nested `B`, and
+// degenerate `d > |A|, s = 1`.
+plugin layout;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam it4 (a b c d: Nat): layout.IntTuple =
+    layout.IntTuple#nest (4, (layout.IntTuple#leaf a, layout.IntTuple#leaf b,
+                              layout.IntTuple#leaf c, layout.IntTuple#leaf d));
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+lam l2 (s0 s1: Nat) (d0 d1: Nat): layout.Layout = layout.make_layout (it2 (s0, s1), it2 (d0, d1));
+
+// 1. Leaf composition with truncation: ((4, 6):(1, 4)) ∘ (3:4) -> (1, 3):(4, 4)
+let a = l2 (4, 6) (1, 4);
+let c1 = layout.compose a (l1 (3, 4));
+let _ = refly.struc.e (layout.pairs c1, ((1, 4), (3, 4)));
+let _ = refly.struc.e (layout.layout_size c1, 3);
+
+// 2. Truncate to 5: ((4, 6):(1, 4)) ∘ (5:4) -> (1, 5):(4, 4)
+let c2 = layout.compose a (l1 (5, 4));
+let _ = refly.struc.e (layout.pairs c2, ((1, 4), (5, 4)));
+let _ = refly.struc.e (layout.layout_size c2, 5);
+
+// 3. Truncate on first leaf: ((4, 6):(1, 4)) ∘ (2:2) -> (2, 1):(2, 4)
+let c3 = layout.compose a (l1 (2, 2));
+let _ = refly.struc.e (layout.pairs c3, ((2, 2), (1, 4)));
+let _ = refly.struc.e (layout.layout_size c3, 2);
+
+// 4. Nested B: ((4, 6):(1, 4)) ∘ ((3, 4):(4, 1)) -> ((1, 3), (4, 1)):((4, 4), (1, 4))
+let c4 = layout.compose a (l2 (3, 4) (4, 1));
+let _ = refly.struc.e (layout.pairs c4, ((1, 4), (3, 4), (4, 1), (1, 4)));
+let _ = refly.struc.e (layout.layout_size c4, 12);
+
+// 5. Degenerate d > |A|, s = 1: (4:1) ∘ (1:8) -> (1:8)
+let c5 = layout.compose (l1 (4, 1)) (l1 (1, 8));
+let _ = refly.struc.e (layout.pairs c5, (1, 8));
+let _ = refly.struc.e (layout.layout_size c5, 1);
+
+// 6. Symbolic strides (CuTe whitepaper §3.3):
+//    (3, 6, 2, 8):(w, x, y, z) ∘ (4:72) -> (1, 1, 1, 4):(72w, 24x, 4y, 2z)
+extern lam sym_stride (w x y z: Nat): layout.Layout =
+    let l = layout.make_layout (it4 (3, 6, 2, 8), it4 (w, x, y, z));
+    layout.compose l (l1 (4, 72));
+let _ = refly.struc.e (
+    layout.pairs (sym_stride (1, 1, 1, 1)),
+    ((1, 72), (1, 24), (1, 4), (4, 2)));
