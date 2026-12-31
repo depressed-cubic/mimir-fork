@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects misaligned 17-element UB stride on Ascend (32B = 8 f32 elements required).
+plugin device;
+plugin layout;
+
+let bad_ml: device.MemLayout = (layout.make_layout_2d (16, 16, 17, 1), device.no_swizzle, 0);
+let bad = device.mk_mem_layout_satisfies (device.req_align32_nobrc, device.DType#f32, bad_ml);
+
+// CHECK: error: layout or offset is not aligned

@@ -1,0 +1,11 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects requesting `warp_collective` on Ascend 910B under FallbackPolicy#strict.
+plugin device;
+
+let bad = device.dispatch_warp_collective
+    device.ascend_device
+    device.FallbackPolicy#strict
+    device.ascend_caps;
+
+// CHECK: error: device does not support requested capability

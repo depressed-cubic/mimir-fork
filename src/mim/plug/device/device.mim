@@ -345,3 +345,2569 @@ axm RequireNoGmSpill: [policy: FallbackPolicy, cost: TransitionCost] → *,
 axm require_no_gm_spill: [policy: FallbackPolicy, cost: TransitionCost]
     → RequireNoGmSpill (policy, cost),
     normalize_require_no_gm_spill;
+///
+/// ## Supporting Enums & Op Index Tables
+///
+pub rec ExecCtx = | host | kernel;
+
+pub rec ExecScope =
+    | host_thread
+    | unit_tile
+    | single_thread
+    | warp
+    | warpgroup
+    | cta1
+    | cta2
+    | cluster_mcast;
+
+pub rec CopyRel = | same_layout | mode_size_eq;
+
+axm CopyRelSatisfies: [rel: CopyRel] → [a: layout.Layout] → [b: layout.Layout] → *,
+    normalize_copy_rel_satisfies_ty;
+axm mk_copy_rel_satisfies: [rel: CopyRel] → [a: layout.Layout] → [b: layout.Layout] → CopyRelSatisfies rel a b,
+    normalize_mk_copy_rel_satisfies;
+
+pub rec PadMode = | none | zero | fill_val;
+
+pub rec CopySyncTag = | sync | pipe_fifo | async_group | mbarrier;
+pub lam CopySyncKind (n_pipes: Nat): * = [tag: CopySyncTag, pipe: option.Opt (Idx n_pipes)];
+pub lam copy_sync_sync (n_pipes: Nat): CopySyncKind n_pipes =
+    (CopySyncTag#sync, option.none (Idx n_pipes));
+pub lam copy_sync_fifo (n_pipes: Nat) (p: Idx n_pipes): CopySyncKind n_pipes =
+    (CopySyncTag#pipe_fifo, option.some p);
+pub lam copy_sync_async_group (n_pipes: Nat): CopySyncKind n_pipes =
+    (CopySyncTag#async_group, option.none (Idx n_pipes));
+pub lam copy_sync_mbarrier (n_pipes: Nat): CopySyncKind n_pipes =
+    (CopySyncTag#mbarrier, option.none (Idx n_pipes));
+
+pub lam CopyCompletion (dev: SpaceDevice) (_: CopySyncKind dev#n_pipes): * =
+    [is_async: Bool, token: Nat];
+pub let copy_done: [is_async: Bool, token: Nat] = (ff, 0);
+pub lam copy_pending (tok: Nat): [is_async: Bool, token: Nat] = (tt, tok);
+
+pub rec FusedOp =
+    | none
+    | relu
+    | leaky_relu
+    | quant_scale
+    | bias_add
+    | rmw_add
+    | rmw_min
+    | rmw_max;
+
+pub rec SyncScope = | warp | warpgroup | block | sub_block | cluster | device;
+
+pub rec PrecisionMode = | strict | approx;
+pub rec FillArangeOp = | fill | arange;
+pub rec PadConcatOp = | pad_const | pad_edge | concat;
+pub rec InterleaveOp = | interleave | deinterleave;
+pub rec GatherScatterOp = | gather | gather_mask | scatter_overwrite | scatter_add;
+pub rec SortOp = | sort_asc | sort_desc;
+pub rec WarpCollOp =
+    | shfl_idx
+    | shfl_up
+    | shfl_down
+    | shfl_bfly
+    | vote_all
+    | vote_any
+    | vote_ballot
+    | match_any;
+
+pub let LaunchConfig = [
+    grid_x: Nat,
+    grid_y: Nat,
+    grid_z: Nat,
+    block_dim: Nat,
+    cluster_dim: Nat,
+    smem_bytes: Nat,
+    cube_vec_ratio: Nat,
+    stream_id: Nat,
+];
+
+pub let LaunchCoords = [
+    block_idx_x: Nat,
+    block_idx_y: Nat,
+    block_idx_z: Nat,
+    sub_block_idx: Nat,
+    thread_idx: Nat,
+    cluster_rank: Nat,
+];
+
+/// ### Op Counts & Index Constants
+///
+/// UnaryOp (21)
+pub let n_unary_ops: Nat = 21;
+pub let uop_abs:     Idx 21 = 0:(Idx 21);
+pub let uop_neg:     Idx 21 = 1:(Idx 21);
+pub let uop_exp:     Idx 21 = 2:(Idx 21);
+pub let uop_exp2:    Idx 21 = 3:(Idx 21);
+pub let uop_ln:      Idx 21 = 4:(Idx 21);
+pub let uop_log2:    Idx 21 = 5:(Idx 21);
+pub let uop_recip:   Idx 21 = 6:(Idx 21);
+pub let uop_sqrt:    Idx 21 = 7:(Idx 21);
+pub let uop_rsqrt:   Idx 21 = 8:(Idx 21);
+pub let uop_relu:    Idx 21 = 9:(Idx 21);
+pub let uop_tanh:    Idx 21 = 10:(Idx 21);
+pub let uop_sigmoid: Idx 21 = 11:(Idx 21);
+pub let uop_sin:     Idx 21 = 12:(Idx 21);
+pub let uop_cos:     Idx 21 = 13:(Idx 21);
+pub let uop_floor:   Idx 21 = 14:(Idx 21);
+pub let uop_ceil:    Idx 21 = 15:(Idx 21);
+pub let uop_round:   Idx 21 = 16:(Idx 21);
+pub let uop_trunc:   Idx 21 = 17:(Idx 21);
+pub let uop_bit_not: Idx 21 = 18:(Idx 21);
+pub let uop_popcnt:  Idx 21 = 19:(Idx 21);
+pub let uop_clz:     Idx 21 = 20:(Idx 21);
+
+/// BinOp (14)
+pub let n_bin_ops: Nat = 14;
+pub let bop_add:     Idx 14 = 0:(Idx 14);
+pub let bop_sub:     Idx 14 = 1:(Idx 14);
+pub let bop_mul:     Idx 14 = 2:(Idx 14);
+pub let bop_div:     Idx 14 = 3:(Idx 14);
+pub let bop_rem:     Idx 14 = 4:(Idx 14);
+pub let bop_max:     Idx 14 = 5:(Idx 14);
+pub let bop_min:     Idx 14 = 6:(Idx 14);
+pub let bop_pow:     Idx 14 = 7:(Idx 14);
+pub let bop_bit_and: Idx 14 = 8:(Idx 14);
+pub let bop_bit_or:  Idx 14 = 9:(Idx 14);
+pub let bop_bit_xor: Idx 14 = 10:(Idx 14);
+pub let bop_shl:     Idx 14 = 11:(Idx 14);
+pub let bop_shr_l:   Idx 14 = 12:(Idx 14);
+pub let bop_shr_a:   Idx 14 = 13:(Idx 14);
+
+/// TernOp (4)
+pub let n_tern_ops: Nat = 4;
+pub let top_fma:       Idx 4 = 0:(Idx 4);
+pub let top_mla:       Idx 4 = 1:(Idx 4);
+pub let top_madd_relu: Idx 4 = 2:(Idx 4);
+pub let top_lerp:      Idx 4 = 3:(Idx 4);
+
+/// CmpPred (6)
+pub let n_cmp_preds: Nat = 6;
+pub let cmp_eq: Idx 6 = 0:(Idx 6);
+pub let cmp_ne: Idx 6 = 1:(Idx 6);
+pub let cmp_lt: Idx 6 = 2:(Idx 6);
+pub let cmp_le: Idx 6 = 3:(Idx 6);
+pub let cmp_gt: Idx 6 = 4:(Idx 6);
+pub let cmp_ge: Idx 6 = 5:(Idx 6);
+
+/// ReduceOp (9)
+pub let n_reduce_ops: Nat = 9;
+pub let rop_sum:     Idx 9 = 0:(Idx 9);
+pub let rop_max:     Idx 9 = 1:(Idx 9);
+pub let rop_min:     Idx 9 = 2:(Idx 9);
+pub let rop_prod:    Idx 9 = 3:(Idx 9);
+pub let rop_max_idx: Idx 9 = 4:(Idx 9);
+pub let rop_min_idx: Idx 9 = 5:(Idx 9);
+pub let rop_bit_and: Idx 9 = 6:(Idx 9);
+pub let rop_bit_or:  Idx 9 = 7:(Idx 9);
+pub let rop_bit_xor: Idx 9 = 8:(Idx 9);
+
+/// ScanOp (2)
+pub let n_scan_ops: Nat = 2;
+pub let sop_cumsum:  Idx 2 = 0:(Idx 2);
+pub let sop_cumprod: Idx 2 = 1:(Idx 2);
+
+/// AtomicOp (8)
+pub let n_atomic_ops: Nat = 8;
+pub let aop_add:     Idx 8 = 0:(Idx 8);
+pub let aop_min:     Idx 8 = 1:(Idx 8);
+pub let aop_max:     Idx 8 = 2:(Idx 8);
+pub let aop_cas:     Idx 8 = 3:(Idx 8);
+pub let aop_exch:    Idx 8 = 4:(Idx 8);
+pub let aop_bit_and: Idx 8 = 5:(Idx 8);
+pub let aop_bit_or:  Idx 8 = 6:(Idx 8);
+pub let aop_bit_xor: Idx 8 = 7:(Idx 8);
+
+/// ## Common DType Bitmasks & HIVM ODS Tables
+///
+/// Tag bits: 0=bool_, 1=i8_, 2=i16_, 3=i32_, 4=i64_, 5=u8, 6=u16, 7=u32, 8=u64,
+///           9=fp8_e4m3, 10=fp8_e5m2, 11=f16, 12=bf16, 13=tf32, 14=f32, 15=f64, 16=nat_
+pub let mask_none:    DTypeMask = 0x00000;
+pub let mask_all_17:  DTypeMask = 0x1FFFF;
+pub let mask_nat:     DTypeMask = 0x10000;
+pub let mask_int_all: DTypeMask = 0x001FE;
+pub let mask_fp_std:  DTypeMask = 0x0D800; // f16 | bf16 | f32 | f64
+pub let mask_fp_ai:   DTypeMask = 0x0FE00; // fp8_e4m3 | fp8_e5m2 | f16 | bf16 | tf32 | f32 | f64
+pub let mask_num_cpu: DTypeMask = 0x1DBFE; // i8..u64 | fp8_e4m3 | fp8_e5m2 | f16 | bf16 | f32 | f64 | nat_
+pub let mask_num_cuda: DTypeMask = 0x0FFFE; // i8..u64 | fp8..f64
+
+/// Exact HIVM ODS masks (matching `TypeSystem/HIVM.lean`):
+/// - `vadd`: [i8_, i16_, i32_, f16, f32, i64_] (rejects bf16, fp8_*)
+/// - `vsel` cond: [bool_, i8_]
+/// - `vsel` arms / `vcmp`: [bool_, i8_, i16_, f16, bf16, fp8_e4m3, fp8_e5m2, i32_, f32, i64_]
+pub let hivm_vadd_mask:      DTypeMask = 0x0481E;
+pub let hivm_vsel_cond_mask: DTypeMask = 0x00003;
+pub let hivm_vsel_arm_mask:  DTypeMask = 0x05E1F;
+pub let hivm_vcmp_mask:      DTypeMask = 0x05E1F;
+pub let hivm_vvec_fp_mask:   DTypeMask = 0x05800; // f16 | bf16 | f32
+pub let hivm_vvec_int_mask:  DTypeMask = 0x0001E; // i8_ | i16_ | i32_ | i64_
+pub let hivm_vreduce_mask:   DTypeMask = 0x0481E; // i8_, i16_, i32_, i64_, f16, f32
+
+/// Uniform `OpDTypeTable n` builder helper (avoids repeating masks by hand).
+pub lam tbl2  (m: DTypeMask): OpDTypeTable 2  = (m, m);
+pub lam tbl4  (m: DTypeMask): OpDTypeTable 4  = (m, m, m, m);
+pub lam tbl6  (m: DTypeMask): OpDTypeTable 6  = (m, m, m, m, m, m);
+pub lam tbl8  (m: DTypeMask): OpDTypeTable 8  = (m, m, m, m, m, m, m, m);
+pub lam tbl9  (m: DTypeMask): OpDTypeTable 9  = (m, m, m, m, m, m, m, m, m);
+pub lam tbl14 (m: DTypeMask): OpDTypeTable 14 = (m, m, m, m, m, m, m, m, m, m, m, m, m, m);
+pub lam tbl21 (m: DTypeMask): OpDTypeTable 21 =
+    (m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m, m);
+
+/// ## Shared `MemLayoutReq` Constructors (Pure CuTe Algebra)
+///
+pub lam c0_of  (dt: DType): Nat = core.nat.div (32, dtype_bytes dt);
+pub lam c16_of (dt: DType): Nat = core.nat.div (16, dtype_bytes dt);
+
+pub lam swizzle_b128_of (dt: DType): Swizzle =
+    let b = dtype_bytes dt;
+    let m = core.nat.sub (4,
+        (0, (1, (2, 3)#(core.ncmp.e (b, 8)))#(core.ncmp.e (b, 4)))#(core.ncmp.e (b, 2)));
+    (3, m, 3);
+
+pub let req_any: MemLayoutReq = (
+    option.none TileReq,
+    ff,
+    1,
+    0b0001,
+    tt,
+);
+
+pub let req_any_nobrc: MemLayoutReq = (
+    option.none TileReq,
+    ff,
+    1,
+    0b0001,
+    ff,
+);
+
+pub let req_dense: MemLayoutReq = (
+    option.none TileReq,
+    tt,
+    1,
+    0b0001,
+    ff,
+);
+
+pub let req_align32_brc: MemLayoutReq = (
+    option.none TileReq,
+    ff,
+    32,
+    0b0001,
+    tt,
+);
+
+pub let req_align32_nobrc: MemLayoutReq = (
+    option.none TileReq,
+    ff,
+    32,
+    0b0001,
+    ff,
+);
+
+pub let req_ub_1d: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.id (c0_of dt),
+        λ (dt: DType): layout.Layout = layout.id (c0_of dt),
+        option.none layout.Order,
+    ),
+    ff,
+    32,
+    0b0001,
+    ff,
+);
+
+pub let req_ub_2d: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.id (c0_of dt),
+        λ (dt: DType): layout.Layout = layout.id (c0_of dt),
+        option.none layout.Order,
+    ),
+    ff,
+    32,
+    0b0001,
+    tt,
+);
+
+pub let req_ub_2d_nobrc: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.id (c0_of dt),
+        λ (dt: DType): layout.Layout = layout.id (c0_of dt),
+        option.none layout.Order,
+    ),
+    ff,
+    32,
+    0b0001,
+    ff,
+);
+
+pub let req_ascend_nz: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.make_layout_2d (16, c0_of dt, 1, 1),
+        λ (dt: DType): layout.Layout = layout.micro_nz_elems (c0_of dt),
+        option.some layout.Order#col_major,
+    ),
+    ff,
+    512,
+    0b0001,
+    ff,
+);
+
+pub let req_ascend_zz: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.make_layout_2d (16, c0_of dt, 1, 1),
+        λ (dt: DType): layout.Layout = layout.micro_nz_elems (c0_of dt),
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    512,
+    0b0001,
+    ff,
+);
+
+pub let req_ascend_zn: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.make_layout_2d (c0_of dt, 16, 1, 1),
+        λ (dt: DType): layout.Layout = layout.micro_zn_elems (c0_of dt),
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    512,
+    0b0001,
+    ff,
+);
+
+pub let req_cuda_gmem_16b: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.id (c16_of dt),
+        λ (dt: DType): layout.Layout = layout.id (c16_of dt),
+        option.none layout.Order,
+    ),
+    ff,
+    16,
+    0b0001,
+    ff,
+);
+
+pub let req_cuda_smem_swizzled: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.id (c16_of dt),
+        λ (dt: DType): layout.Layout = layout.id (c16_of dt),
+        option.none layout.Order,
+    ),
+    ff,
+    16,
+    0b1111,
+    ff,
+);
+
+/// Full 64 × (32/B) WGMMA A-operand descriptor atom (e.g. 64×16 for f16).
+pub lam wgmma_atom_a (dt: DType): layout.Layout =
+    layout.blocked_product_2d (layout.micro_wgmma_elems (c16_of dt))
+                              (layout.make_layout_2d (8, 2, 2, 1));
+
+/// Full (32/B) × 8 WGMMA B-operand descriptor atom (e.g. 16×8 for f16).
+pub lam wgmma_atom_b (dt: DType): layout.Layout =
+    let c16 = c16_of dt;
+    layout.pair (layout.make_layout_2d (c16, 2, 1, core.nat.mul (8, c16)))
+                (layout.make_layout (layout.IntTuple#leaf 8, layout.IntTuple#leaf c16));
+
+pub let req_wgmma_a: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.make_layout_2d (64, core.nat.mul (2, c16_of dt), 1, 1),
+        wgmma_atom_a,
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    128,
+    0b1111,
+    ff,
+);
+
+pub let req_wgmma_b: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.make_layout_2d (core.nat.mul (2, c16_of dt), 8, 1, 1),
+        wgmma_atom_b,
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    128,
+    0b1111,
+    ff,
+);
+
+/// SM100 `tcgen05.mma`: same full instruction-tile descriptor atom, mandatory B128 swizzle (`0b1000`).
+pub let req_tcgen05_a: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.make_layout_2d (64, core.nat.mul (2, c16_of dt), 1, 1),
+        wgmma_atom_a,
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    128,
+    0b1000,
+    ff,
+);
+
+pub let req_tcgen05_b: MemLayoutReq = (
+    option.some (
+        λ (dt: DType): layout.Layout = layout.make_layout_2d (core.nat.mul (2, c16_of dt), 8, 1, 1),
+        wgmma_atom_b,
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    128,
+    0b1000,
+    ff,
+);
+
+pub let req_tmem_acc: MemLayoutReq = (
+    option.none TileReq,
+    ff,
+    4,
+    0b0001,
+    ff,
+);
+
+/// Helper to build a 2D `layout_nd` MemLayout preserving logical `(M, N)` sizes.
+pub lam ml_as_nd_2d (ml_in: MemLayout): MemLayout =
+    let m = layout.size ((layout.mode_at (ml_in#0₃, 0))#0₃);
+    let n = layout.size ((layout.mode_at (ml_in#0₃, 1))#0₃);
+    (layout.layout_nd (m, n), no_swizzle, 0);
+
+/// Helper to build an Ascend `nZ` MemLayout matching `(M, N)`.
+pub lam ml_as_nz_2d (dt: DType) (ml_in: MemLayout): MemLayout =
+    let c0 = c0_of dt;
+    let m  = layout.size ((layout.mode_at (ml_in#0₃, 0))#0₃);
+    let n  = layout.size ((layout.mode_at (ml_in#0₃, 1))#0₃);
+    (layout.layout_nz (c0, core.nat.div (m, 16), core.nat.div (n, c0)), no_swizzle, 0);
+
+/// Helper to build a WGMMA / tcgen05 A-operand SMEM MemLayout matching `(M, K)`.
+pub lam ml_as_wgmma_a (dt: DType) (ml_in: MemLayout): MemLayout =
+    let m  = layout.size ((layout.mode_at (ml_in#0₃, 0))#0₃);
+    let k  = layout.size ((layout.mode_at (ml_in#0₃, 1))#0₃);
+    let mo = core.nat.div (m, 64);
+    let ko = core.nat.div (k, core.nat.mul (2, c16_of dt));
+    (layout.blocked_product_2d (wgmma_atom_a dt) (layout.make_layout_2d (mo, ko, ko, 1)),
+     swizzle_b128_of dt, 0);
+
+/// Helper to build a WGMMA / tcgen05 B-operand SMEM MemLayout matching `(K, N)`.
+pub lam ml_as_wgmma_b (dt: DType) (ml_in: MemLayout): MemLayout =
+    let k  = layout.size ((layout.mode_at (ml_in#0₃, 0))#0₃);
+    let n  = layout.size ((layout.mode_at (ml_in#0₃, 1))#0₃);
+    let ko = core.nat.div (k, core.nat.mul (2, c16_of dt));
+    let no = core.nat.div (n, 8);
+    (layout.blocked_product_2d (wgmma_atom_b dt) (layout.make_layout_2d (ko, no, no, 1)),
+     swizzle_b128_of dt, 0);
+
+/// ## All 22 Capability Records (all in universe `*`, curried on `MemLayout`)
+///
+/// ### Group 1: Data Movement & Memory-Hierarchy Transitions
+///
+pub lam CopyEdge (dev: SpaceDevice): * = [
+    ctx:       ExecCtx,
+    src_sp:    Idx dev#n_spaces,
+    dst_sp:    Idx dev#n_spaces,
+    scope:     ExecScope,
+    rel:       CopyRel,
+    sync_kind: CopySyncKind dev#n_pipes,
+    src_req:   MemLayoutReq,
+    dst_req:   MemLayoutReq,
+    pad_mode:  PadMode,
+    dtypes:    DTypeMask,
+];
+
+pub lam ce_ctx       (dev: SpaceDevice) (e: CopyEdge dev): ExecCtx                  = e#(0:(Idx 10));
+pub lam ce_src_sp    (dev: SpaceDevice) (e: CopyEdge dev): Idx dev#n_spaces         = e#(1:(Idx 10));
+pub lam ce_dst_sp    (dev: SpaceDevice) (e: CopyEdge dev): Idx dev#n_spaces         = e#(2:(Idx 10));
+pub lam ce_scope     (dev: SpaceDevice) (e: CopyEdge dev): ExecScope                = e#(3:(Idx 10));
+pub lam ce_rel       (dev: SpaceDevice) (e: CopyEdge dev): CopyRel                  = e#(4:(Idx 10));
+pub lam ce_sync_kind (dev: SpaceDevice) (e: CopyEdge dev): CopySyncKind dev#n_pipes = e#(5:(Idx 10));
+pub lam ce_src_req   (dev: SpaceDevice) (e: CopyEdge dev): MemLayoutReq             = e#(6:(Idx 10));
+pub lam ce_dst_req   (dev: SpaceDevice) (e: CopyEdge dev): MemLayoutReq             = e#(7:(Idx 10));
+pub lam ce_pad_mode  (dev: SpaceDevice) (e: CopyEdge dev): PadMode                  = e#(8:(Idx 10));
+pub lam ce_dtypes    (dev: SpaceDevice) (e: CopyEdge dev): DTypeMask                = e#(9:(Idx 10));
+
+pub lam CopyCap (dev: SpaceDevice): * = [
+    n_edges: Nat,
+    edges:   «n_edges; CopyEdge dev»,
+    run:     [ei: Idx n_edges]
+           → [dt: DType]
+           → [DTypeMem (dt, ce_dtypes dev (edges#ei))]
+           → [ml_s: MemLayout]
+           → [ml_d: MemLayout]
+           → [CopyRelSatisfies (ce_rel dev (edges#ei)) (ml_s#0₃) (ml_d#0₃)]
+           → [MemLayoutSatisfies (ce_src_req dev (edges#ei), dt, ml_s)]
+           → [MemLayoutSatisfies (ce_dst_req dev (edges#ei), dt, ml_d)]
+           → dev#state
+           → TensorView dev (ce_src_sp dev (edges#ei)) dt ml_s
+           → TensorViewMut dev (ce_dst_sp dev (edges#ei)) dt ml_d
+           → [dev#state, CopyCompletion dev (ce_sync_kind dev (edges#ei))],
+];
+
+pub lam copy_n_edges (dev: SpaceDevice) (c: CopyCap dev): Nat = c#(0:(Idx 3));
+pub lam copy_edges   (dev: SpaceDevice) (c: CopyCap dev): «copy_n_edges dev c; CopyEdge dev» = c#(1:(Idx 3));
+pub lam copy_run     (dev: SpaceDevice) (c: CopyCap dev) = c#(2:(Idx 3));
+
+pub lam FusedCopyEdge (dev: SpaceDevice): * = [
+    src_sp:    Idx dev#n_spaces,
+    dst_sp:    Idx dev#n_spaces,
+    scope:     ExecScope,
+    sync_kind: CopySyncKind dev#n_pipes,
+    src_req:   MemLayoutReq,
+    dst_req:   MemLayoutReq,
+    ops_mask:  Nat,
+    casts:     DTypePairList,
+];
+
+pub lam fce_src_sp    (dev: SpaceDevice) (e: FusedCopyEdge dev): Idx dev#n_spaces         = e#(0:(Idx 8));
+pub lam fce_dst_sp    (dev: SpaceDevice) (e: FusedCopyEdge dev): Idx dev#n_spaces         = e#(1:(Idx 8));
+pub lam fce_scope     (dev: SpaceDevice) (e: FusedCopyEdge dev): ExecScope                = e#(2:(Idx 8));
+pub lam fce_sync_kind (dev: SpaceDevice) (e: FusedCopyEdge dev): CopySyncKind dev#n_pipes = e#(3:(Idx 8));
+pub lam fce_src_req   (dev: SpaceDevice) (e: FusedCopyEdge dev): MemLayoutReq             = e#(4:(Idx 8));
+pub lam fce_dst_req   (dev: SpaceDevice) (e: FusedCopyEdge dev): MemLayoutReq             = e#(5:(Idx 8));
+pub lam fce_ops_mask  (dev: SpaceDevice) (e: FusedCopyEdge dev): Nat                      = e#(6:(Idx 8));
+pub lam fce_casts     (dev: SpaceDevice) (e: FusedCopyEdge dev): DTypePairList            = e#(7:(Idx 8));
+
+pub lam FusedCopyCap (dev: SpaceDevice): * = [
+    n_edges: Nat,
+    edges:   «n_edges; FusedCopyEdge dev»,
+    run:     [ei: Idx n_edges]
+           → [op: FusedOp]
+           → [dt_in: DType]
+           → [dt_out: DType]
+           → [DTypePairMem (dt_in, dt_out, fce_casts dev (edges#ei))]
+           → [ml_s: MemLayout]
+           → [ml_d: MemLayout]
+           → [layout.ModeSizeEq (ml_s#0₃) (ml_d#0₃)]
+           → [MemLayoutSatisfies (fce_src_req dev (edges#ei), dt_in, ml_s)]
+           → [MemLayoutSatisfies (fce_dst_req dev (edges#ei), dt_out, ml_d)]
+           → dev#state
+           → TensorView dev (fce_src_sp dev (edges#ei)) dt_in ml_s
+           → TensorViewMut dev (fce_dst_sp dev (edges#ei)) dt_out ml_d
+           → [dev#state, CopyCompletion dev (fce_sync_kind dev (edges#ei))],
+];
+
+pub lam fused_copy_n_edges (dev: SpaceDevice) (c: FusedCopyCap dev): Nat = c#(0:(Idx 3));
+pub lam fused_copy_edges   (dev: SpaceDevice) (c: FusedCopyCap dev): «fused_copy_n_edges dev c; FusedCopyEdge dev» = c#(1:(Idx 3));
+pub lam fused_copy_run     (dev: SpaceDevice) (c: FusedCopyCap dev) = c#(2:(Idx 3));
+
+/// Cross-device peer transfer combinator (lives outside `CapabilityDict`).
+pub lam PeerCopyCap (dev_s: SpaceDevice) (dev_d: SpaceDevice): * = [
+    src_sp:  Idx dev_s#n_spaces,
+    dst_sp:  Idx dev_d#n_spaces,
+    rel:     CopyRel,
+    src_req: MemLayoutReq,
+    dst_req: MemLayoutReq,
+    dtypes:  DTypeMask,
+    run:     [dt: DType]
+           → [DTypeMem (dt, dtypes)]
+           → [ml_s: MemLayout]
+           → [ml_d: MemLayout]
+           → [CopyRelSatisfies rel (ml_s#0₃) (ml_d#0₃)]
+           → [MemLayoutSatisfies (src_req, dt, ml_s)]
+           → [MemLayoutSatisfies (dst_req, dt, ml_d)]
+           → dev_s#state → dev_d#state
+           → TensorView dev_s src_sp dt ml_s
+           → TensorViewMut dev_d dst_sp dt ml_d
+           → [dev_s#state, dev_d#state],
+];
+
+pub lam peer_src_sp  (ds: SpaceDevice) (dd: SpaceDevice) (p: PeerCopyCap ds dd): Idx ds#n_spaces = p#(0:(Idx 7));
+pub lam peer_dst_sp  (ds: SpaceDevice) (dd: SpaceDevice) (p: PeerCopyCap ds dd): Idx dd#n_spaces = p#(1:(Idx 7));
+pub lam peer_rel     (ds: SpaceDevice) (dd: SpaceDevice) (p: PeerCopyCap ds dd): CopyRel         = p#(2:(Idx 7));
+pub lam peer_src_req (ds: SpaceDevice) (dd: SpaceDevice) (p: PeerCopyCap ds dd): MemLayoutReq    = p#(3:(Idx 7));
+pub lam peer_dst_req (ds: SpaceDevice) (dd: SpaceDevice) (p: PeerCopyCap ds dd): MemLayoutReq    = p#(4:(Idx 7));
+pub lam peer_dtypes  (ds: SpaceDevice) (dd: SpaceDevice) (p: PeerCopyCap ds dd): DTypeMask       = p#(5:(Idx 7));
+pub lam peer_run     (ds: SpaceDevice) (dd: SpaceDevice) (p: PeerCopyCap ds dd) = p#(6:(Idx 7));
+
+/// ### Group 2: Elementwise Compute (Vector / SIMT)
+///
+pub lam EwUnaryCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    table:      OpDTypeTable 21,
+    prec:       PrecisionMode,
+    run:        [op: Idx 21]
+              → [dt: DType]
+              → [OpDTypeMem (op, dt, table)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_s#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam ew_unary_sp      (dev: SpaceDevice) (c: EwUnaryCap dev): Idx dev#n_spaces = c#(0:(Idx 6));
+pub lam ew_unary_in_req  (dev: SpaceDevice) (c: EwUnaryCap dev): MemLayoutReq     = c#(1:(Idx 6));
+pub lam ew_unary_out_req (dev: SpaceDevice) (c: EwUnaryCap dev): MemLayoutReq     = c#(2:(Idx 6));
+pub lam ew_unary_table   (dev: SpaceDevice) (c: EwUnaryCap dev): OpDTypeTable 21  = c#(3:(Idx 6));
+pub lam ew_unary_prec    (dev: SpaceDevice) (c: EwUnaryCap dev): PrecisionMode    = c#(4:(Idx 6));
+pub lam ew_unary_run     (dev: SpaceDevice) (c: EwUnaryCap dev) = c#(5:(Idx 6));
+
+pub lam EwBinaryCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    table:      OpDTypeTable 14,
+    run:        [op: Idx 14]
+              → [dt: DType]
+              → [OpDTypeMem (op, dt, table)]
+              → [ml_a: MemLayout]
+              → [ml_b: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_a#0₃) (ml_d#0₃)]
+              → [layout.ShapeEq (ml_b#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, dt, ml_a)]
+              → [MemLayoutSatisfies (in_req, dt, ml_b)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_a
+              → TensorView dev compute_sp dt ml_b
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam ew_binary_sp      (dev: SpaceDevice) (c: EwBinaryCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam ew_binary_in_req  (dev: SpaceDevice) (c: EwBinaryCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam ew_binary_out_req (dev: SpaceDevice) (c: EwBinaryCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam ew_binary_table   (dev: SpaceDevice) (c: EwBinaryCap dev): OpDTypeTable 14  = c#(3:(Idx 5));
+pub lam ew_binary_run     (dev: SpaceDevice) (c: EwBinaryCap dev) = c#(4:(Idx 5));
+
+pub lam EwTernaryCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    table:      OpDTypeTable 4,
+    run:        [op: Idx 4]
+              → [dt: DType]
+              → [OpDTypeMem (op, dt, table)]
+              → [ml_a: MemLayout]
+              → [ml_b: MemLayout]
+              → [ml_c: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_a#0₃) (ml_d#0₃)]
+              → [layout.ShapeEq (ml_b#0₃) (ml_d#0₃)]
+              → [layout.ShapeEq (ml_c#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, dt, ml_a)]
+              → [MemLayoutSatisfies (in_req, dt, ml_b)]
+              → [MemLayoutSatisfies (in_req, dt, ml_c)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_a
+              → TensorView dev compute_sp dt ml_b
+              → TensorView dev compute_sp dt ml_c
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam ew_ternary_sp      (dev: SpaceDevice) (c: EwTernaryCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam ew_ternary_in_req  (dev: SpaceDevice) (c: EwTernaryCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam ew_ternary_out_req (dev: SpaceDevice) (c: EwTernaryCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam ew_ternary_table   (dev: SpaceDevice) (c: EwTernaryCap dev): OpDTypeTable 4   = c#(3:(Idx 5));
+pub lam ew_ternary_run     (dev: SpaceDevice) (c: EwTernaryCap dev) = c#(4:(Idx 5));
+
+pub lam EwCmpCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    mask_dt:    DType,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    table:      OpDTypeTable 6,
+    run:        [pred: Idx 6]
+              → [dt: DType]
+              → [OpDTypeMem (pred, dt, table)]
+              → [ml_a: MemLayout]
+              → [ml_b: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_a#0₃) (ml_d#0₃)]
+              → [layout.ShapeEq (ml_b#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, dt, ml_a)]
+              → [MemLayoutSatisfies (in_req, dt, ml_b)]
+              → [MemLayoutSatisfies (out_req, mask_dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_a
+              → TensorView dev compute_sp dt ml_b
+              → TensorViewMut dev compute_sp mask_dt ml_d
+              → dev#state,
+];
+
+pub lam ew_cmp_sp      (dev: SpaceDevice) (c: EwCmpCap dev): Idx dev#n_spaces = c#(0:(Idx 6));
+pub lam ew_cmp_mask_dt (dev: SpaceDevice) (c: EwCmpCap dev): DType            = c#(1:(Idx 6));
+pub lam ew_cmp_in_req  (dev: SpaceDevice) (c: EwCmpCap dev): MemLayoutReq     = c#(2:(Idx 6));
+pub lam ew_cmp_out_req (dev: SpaceDevice) (c: EwCmpCap dev): MemLayoutReq     = c#(3:(Idx 6));
+pub lam ew_cmp_table   (dev: SpaceDevice) (c: EwCmpCap dev): OpDTypeTable 6   = c#(4:(Idx 6));
+pub lam ew_cmp_run     (dev: SpaceDevice) (c: EwCmpCap dev) = c#(5:(Idx 6));
+
+pub lam EwSelectCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    cond_mask:  DTypeMask,
+    arm_mask:   DTypeMask,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    run:        [cond_dt: DType]
+              → [DTypeMem (cond_dt, cond_mask)]
+              → [dt: DType]
+              → [DTypeMem (dt, arm_mask)]
+              → [ml_c: MemLayout]
+              → [ml_t: MemLayout]
+              → [ml_f: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_c#0₃) (ml_d#0₃)]
+              → [layout.ShapeEq (ml_t#0₃) (ml_d#0₃)]
+              → [layout.ShapeEq (ml_f#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, cond_dt, ml_c)]
+              → [MemLayoutSatisfies (in_req, dt, ml_t)]
+              → [MemLayoutSatisfies (in_req, dt, ml_f)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp cond_dt ml_c
+              → TensorView dev compute_sp dt ml_t
+              → TensorView dev compute_sp dt ml_f
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam ew_select_sp        (dev: SpaceDevice) (c: EwSelectCap dev): Idx dev#n_spaces = c#(0:(Idx 6));
+pub lam ew_select_cond_mask (dev: SpaceDevice) (c: EwSelectCap dev): DTypeMask        = c#(1:(Idx 6));
+pub lam ew_select_arm_mask  (dev: SpaceDevice) (c: EwSelectCap dev): DTypeMask        = c#(2:(Idx 6));
+pub lam ew_select_in_req    (dev: SpaceDevice) (c: EwSelectCap dev): MemLayoutReq     = c#(3:(Idx 6));
+pub lam ew_select_out_req   (dev: SpaceDevice) (c: EwSelectCap dev): MemLayoutReq     = c#(4:(Idx 6));
+pub lam ew_select_run       (dev: SpaceDevice) (c: EwSelectCap dev) = c#(5:(Idx 6));
+
+pub lam EwCastCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    rules:      CastRuleList,
+    run:        [dt_s: DType]
+              → [dt_d: DType]
+              → [rm: RoundMode]
+              → [CastRuleMem ((dt_s, dt_d, rm), rules)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_s#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, dt_s, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt_d, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt_s ml_s
+              → TensorViewMut dev compute_sp dt_d ml_d
+              → dev#state,
+];
+
+pub lam ew_cast_sp      (dev: SpaceDevice) (c: EwCastCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam ew_cast_in_req  (dev: SpaceDevice) (c: EwCastCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam ew_cast_out_req (dev: SpaceDevice) (c: EwCastCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam ew_cast_rules   (dev: SpaceDevice) (c: EwCastCap dev): CastRuleList     = c#(3:(Idx 5));
+pub lam ew_cast_run     (dev: SpaceDevice) (c: EwCastCap dev) = c#(4:(Idx 5));
+
+/// ### Group 3: Structural, Collective & Data-Dependent Ops
+///
+pub lam FillArangeCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    out_req:    MemLayoutReq,
+    dtypes:     DTypeMask,
+    run:        [op: FillArangeOp]
+              → [dt: DType]
+              → [DTypeMem (dt, dtypes)]
+              → [ml_d: MemLayout]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam fill_arange_sp      (dev: SpaceDevice) (c: FillArangeCap dev): Idx dev#n_spaces = c#(0:(Idx 4));
+pub lam fill_arange_out_req (dev: SpaceDevice) (c: FillArangeCap dev): MemLayoutReq     = c#(1:(Idx 4));
+pub lam fill_arange_dtypes  (dev: SpaceDevice) (c: FillArangeCap dev): DTypeMask        = c#(2:(Idx 4));
+pub lam fill_arange_run     (dev: SpaceDevice) (c: FillArangeCap dev) = c#(3:(Idx 4));
+
+pub lam BroadcastCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    dtypes:     DTypeMask,
+    run:        [dt: DType]
+              → [DTypeMem (dt, dtypes)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [axes: layout.IntTuple]
+              → [layout.Broadcastable (ml_s#0₃) (ml_d#0₃) axes]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam broadcast_sp      (dev: SpaceDevice) (c: BroadcastCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam broadcast_in_req  (dev: SpaceDevice) (c: BroadcastCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam broadcast_out_req (dev: SpaceDevice) (c: BroadcastCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam broadcast_dtypes  (dev: SpaceDevice) (c: BroadcastCap dev): DTypeMask        = c#(3:(Idx 5));
+pub lam broadcast_run     (dev: SpaceDevice) (c: BroadcastCap dev) = c#(4:(Idx 5));
+
+pub lam TransposeCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    dtypes:     DTypeMask,
+    run:        [dt: DType]
+              → [DTypeMem (dt, dtypes)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [perm: layout.IntTuple]
+              → [layout.Permuted (ml_s#0₃) (ml_d#0₃) perm]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam transpose_sp      (dev: SpaceDevice) (c: TransposeCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam transpose_in_req  (dev: SpaceDevice) (c: TransposeCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam transpose_out_req (dev: SpaceDevice) (c: TransposeCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam transpose_dtypes  (dev: SpaceDevice) (c: TransposeCap dev): DTypeMask        = c#(3:(Idx 5));
+pub lam transpose_run     (dev: SpaceDevice) (c: TransposeCap dev) = c#(4:(Idx 5));
+
+pub lam ReduceCap (dev: SpaceDevice): * = [
+    compute_sp:    Idx dev#n_spaces,
+    in_req:        MemLayoutReq,
+    out_req:       MemLayoutReq,
+    table:         OpDTypeTable 9,
+    supports_idx:  Bool,
+    scratch_bytes: Nat,
+    run:           [op: Idx 9]
+                 → [dt: DType]
+                 → [OpDTypeMem (op, dt, table)]
+                 → [ml_s: MemLayout]
+                 → [ml_d: MemLayout]
+                 → [axis: Nat]
+                 → [keep_dim: Bool]
+                 → [layout.Reduced (ml_s#0₃) (ml_d#0₃) (axis, keep_dim)]
+                 → [MemLayoutSatisfies (in_req, dt, ml_s)]
+                 → [MemLayoutSatisfies (out_req, dt, ml_d)]
+                 → dev#state
+                 → TensorView dev compute_sp dt ml_s
+                 → TensorViewMut dev compute_sp dt ml_d
+                 → dev#state,
+];
+
+pub lam reduce_sp      (dev: SpaceDevice) (c: ReduceCap dev): Idx dev#n_spaces = c#(0:(Idx 7));
+pub lam reduce_in_req  (dev: SpaceDevice) (c: ReduceCap dev): MemLayoutReq     = c#(1:(Idx 7));
+pub lam reduce_out_req (dev: SpaceDevice) (c: ReduceCap dev): MemLayoutReq     = c#(2:(Idx 7));
+pub lam reduce_table   (dev: SpaceDevice) (c: ReduceCap dev): OpDTypeTable 9   = c#(3:(Idx 7));
+pub lam reduce_has_idx (dev: SpaceDevice) (c: ReduceCap dev): Bool             = c#(4:(Idx 7));
+pub lam reduce_scratch (dev: SpaceDevice) (c: ReduceCap dev): Nat              = c#(5:(Idx 7));
+pub lam reduce_run     (dev: SpaceDevice) (c: ReduceCap dev) = c#(6:(Idx 7));
+
+pub lam ScanCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    table:      OpDTypeTable 2,
+    run:        [op: Idx 2]
+              → [inclusive: Bool]
+              → [axis: Nat]
+              → [dt: DType]
+              → [OpDTypeMem (op, dt, table)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_s#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam scan_sp      (dev: SpaceDevice) (c: ScanCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam scan_in_req  (dev: SpaceDevice) (c: ScanCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam scan_out_req (dev: SpaceDevice) (c: ScanCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam scan_table   (dev: SpaceDevice) (c: ScanCap dev): OpDTypeTable 2   = c#(3:(Idx 5));
+pub lam scan_run     (dev: SpaceDevice) (c: ScanCap dev) = c#(4:(Idx 5));
+
+pub lam PadConcatCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    dtypes:     DTypeMask,
+    run:        [op: PadConcatOp]
+              → [axis: Nat]
+              → [dt: DType]
+              → [DTypeMem (dt, dtypes)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam pad_concat_sp      (dev: SpaceDevice) (c: PadConcatCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam pad_concat_in_req  (dev: SpaceDevice) (c: PadConcatCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam pad_concat_out_req (dev: SpaceDevice) (c: PadConcatCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam pad_concat_dtypes  (dev: SpaceDevice) (c: PadConcatCap dev): DTypeMask        = c#(3:(Idx 5));
+pub lam pad_concat_run     (dev: SpaceDevice) (c: PadConcatCap dev) = c#(4:(Idx 5));
+
+pub lam InterleaveCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    dtypes:     DTypeMask,
+    run:        [op: InterleaveOp]
+              → [factor: Nat]
+              → [dt: DType]
+              → [DTypeMem (dt, dtypes)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam interleave_sp      (dev: SpaceDevice) (c: InterleaveCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam interleave_in_req  (dev: SpaceDevice) (c: InterleaveCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam interleave_out_req (dev: SpaceDevice) (c: InterleaveCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam interleave_dtypes  (dev: SpaceDevice) (c: InterleaveCap dev): DTypeMask        = c#(3:(Idx 5));
+pub lam interleave_run     (dev: SpaceDevice) (c: InterleaveCap dev) = c#(4:(Idx 5));
+
+pub lam GatherScatterCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    dtypes:     DTypeMask,
+    run:        [op: GatherScatterOp]
+              → [idx_bound: Nat]
+              → [dt: DType]
+              → [DTypeMem (dt, dtypes)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → dev#ptr (compute_sp, Idx idx_bound)
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam gather_scatter_sp      (dev: SpaceDevice) (c: GatherScatterCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam gather_scatter_in_req  (dev: SpaceDevice) (c: GatherScatterCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam gather_scatter_out_req (dev: SpaceDevice) (c: GatherScatterCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam gather_scatter_dtypes  (dev: SpaceDevice) (c: GatherScatterCap dev): DTypeMask        = c#(3:(Idx 5));
+pub lam gather_scatter_run     (dev: SpaceDevice) (c: GatherScatterCap dev) = c#(4:(Idx 5));
+
+pub lam SortCap (dev: SpaceDevice): * = [
+    compute_sp: Idx dev#n_spaces,
+    in_req:     MemLayoutReq,
+    out_req:    MemLayoutReq,
+    dtypes:     DTypeMask,
+    run:        [op: SortOp]
+              → [dt: DType]
+              → [DTypeMem (dt, dtypes)]
+              → [ml_s: MemLayout]
+              → [ml_d: MemLayout]
+              → [layout.ShapeEq (ml_s#0₃) (ml_d#0₃)]
+              → [MemLayoutSatisfies (in_req, dt, ml_s)]
+              → [MemLayoutSatisfies (out_req, dt, ml_d)]
+              → dev#state
+              → TensorView dev compute_sp dt ml_s
+              → TensorViewMut dev compute_sp dt ml_d
+              → dev#state,
+];
+
+pub lam sort_sp      (dev: SpaceDevice) (c: SortCap dev): Idx dev#n_spaces = c#(0:(Idx 5));
+pub lam sort_in_req  (dev: SpaceDevice) (c: SortCap dev): MemLayoutReq     = c#(1:(Idx 5));
+pub lam sort_out_req (dev: SpaceDevice) (c: SortCap dev): MemLayoutReq     = c#(2:(Idx 5));
+pub lam sort_dtypes  (dev: SpaceDevice) (c: SortCap dev): DTypeMask        = c#(3:(Idx 5));
+pub lam sort_run     (dev: SpaceDevice) (c: SortCap dev) = c#(4:(Idx 5));
+
+/// ### Group 4: Matrix Multiply-Accumulate (Cube / Tensor Core)
+///
+/// Full instruction-tile `req_a`/`req_b`/`req_c` (no redundant scalar `atom_m/n/k`).
+pub lam MmaAtom (dev: SpaceDevice): * = [
+    sp_a:      Idx dev#n_spaces,
+    sp_b:      Idx dev#n_spaces,
+    sp_c:      Idx dev#n_spaces,
+    dtypes:    MmaDTypeList,
+    req_a:     MemLayoutReq,
+    req_b:     MemLayoutReq,
+    req_c:     MemLayoutReq,
+    sync_kind: CopySyncKind dev#n_pipes,
+    scope:     ExecScope,
+];
+
+pub lam ma_sp_a      (dev: SpaceDevice) (a: MmaAtom dev): Idx dev#n_spaces         = a#(0:(Idx 9));
+pub lam ma_sp_b      (dev: SpaceDevice) (a: MmaAtom dev): Idx dev#n_spaces         = a#(1:(Idx 9));
+pub lam ma_sp_c      (dev: SpaceDevice) (a: MmaAtom dev): Idx dev#n_spaces         = a#(2:(Idx 9));
+pub lam ma_dtypes    (dev: SpaceDevice) (a: MmaAtom dev): MmaDTypeList             = a#(3:(Idx 9));
+pub lam ma_req_a     (dev: SpaceDevice) (a: MmaAtom dev): MemLayoutReq             = a#(4:(Idx 9));
+pub lam ma_req_b     (dev: SpaceDevice) (a: MmaAtom dev): MemLayoutReq             = a#(5:(Idx 9));
+pub lam ma_req_c     (dev: SpaceDevice) (a: MmaAtom dev): MemLayoutReq             = a#(6:(Idx 9));
+pub lam ma_sync_kind (dev: SpaceDevice) (a: MmaAtom dev): CopySyncKind dev#n_pipes = a#(7:(Idx 9));
+pub lam ma_scope     (dev: SpaceDevice) (a: MmaAtom dev): ExecScope                = a#(8:(Idx 9));
+
+pub lam MmaCap (dev: SpaceDevice): * = [
+    n_atoms: Nat,
+    atoms:   «n_atoms; MmaAtom dev»,
+    run:     [ai: Idx n_atoms]
+           → [ta: DType]
+           → [tb: DType]
+           → [tc: DType]
+           → [td: DType]
+           → [MmaDTypeMem ((ta, tb, tc, td), ma_dtypes dev (atoms#ai))]
+           → [mlA: MemLayout]
+           → [mlB: MemLayout]
+           → [mlC: MemLayout]
+           → [layout.MmaShapeCompat (mlA#0₃) (mlB#0₃) (mlC#0₃)]
+           → [MemLayoutSatisfies (ma_req_a dev (atoms#ai), ta, mlA)]
+           → [MemLayoutSatisfies (ma_req_b dev (atoms#ai), tb, mlB)]
+           → [MemLayoutSatisfies (ma_req_c dev (atoms#ai), tc, mlC)]
+           → [init_c: Bool]
+           → dev#state
+           → TensorView dev (ma_sp_a dev (atoms#ai)) ta mlA
+           → TensorView dev (ma_sp_b dev (atoms#ai)) tb mlB
+           → TensorViewMut dev (ma_sp_c dev (atoms#ai)) tc mlC
+           → [dev#state, CopyCompletion dev (ma_sync_kind dev (atoms#ai))],
+];
+
+pub lam mma_n_atoms (dev: SpaceDevice) (c: MmaCap dev): Nat = c#(0:(Idx 3));
+pub lam mma_atoms   (dev: SpaceDevice) (c: MmaCap dev): «mma_n_atoms dev c; MmaAtom dev» = c#(1:(Idx 3));
+pub lam mma_run     (dev: SpaceDevice) (c: MmaCap dev) = c#(2:(Idx 3));
+
+/// ### Group 5: Synchronization, Collectives & Atomics
+///
+pub lam PipeSyncCap (dev: SpaceDevice): * = [
+    supports_block_lock: Bool,
+    supports_mbarrier:   Bool,
+    supports_cluster:    Bool,
+    pipe_barrier:        [pipe: Idx dev#n_pipes] → dev#state → dev#state,
+    set_flag:            [src_pipe: Idx dev#n_pipes, dst_pipe: Idx dev#n_pipes, event_id: Nat] → dev#state → dev#state,
+    wait_flag:           [src_pipe: Idx dev#n_pipes, dst_pipe: Idx dev#n_pipes, event_id: Nat] → dev#state → dev#state,
+    barrier:             [scope: SyncScope] → dev#state → dev#state,
+];
+
+pub lam pipe_sync_block_lock (dev: SpaceDevice) (c: PipeSyncCap dev): Bool = c#(0:(Idx 7));
+pub lam pipe_sync_mbarrier   (dev: SpaceDevice) (c: PipeSyncCap dev): Bool = c#(1:(Idx 7));
+pub lam pipe_sync_cluster    (dev: SpaceDevice) (c: PipeSyncCap dev): Bool = c#(2:(Idx 7));
+pub lam pipe_sync_bar        (dev: SpaceDevice) (c: PipeSyncCap dev) = c#(3:(Idx 7));
+pub lam pipe_sync_set_flag   (dev: SpaceDevice) (c: PipeSyncCap dev) = c#(4:(Idx 7));
+pub lam pipe_sync_wait_flag  (dev: SpaceDevice) (c: PipeSyncCap dev) = c#(5:(Idx 7));
+pub lam pipe_sync_scope_bar  (dev: SpaceDevice) (c: PipeSyncCap dev) = c#(6:(Idx 7));
+
+pub lam WarpCollectiveCap (dev: SpaceDevice): * = [
+    warp_size: Nat,
+    dtypes:    DTypeMask,
+    run:       [op: WarpCollOp]
+             → [width: Nat]
+             → [layout.NatEq (core.nat.rem (warp_size, width), 0)]
+             → [dt: DType]
+             → [DTypeMem (dt, dtypes)]
+             → dev#state
+             → dev#state,
+];
+
+pub lam warp_coll_size   (dev: SpaceDevice) (c: WarpCollectiveCap dev): Nat       = c#(0:(Idx 3));
+pub lam warp_coll_dtypes (dev: SpaceDevice) (c: WarpCollectiveCap dev): DTypeMask = c#(1:(Idx 3));
+pub lam warp_coll_run    (dev: SpaceDevice) (c: WarpCollectiveCap dev) = c#(2:(Idx 3));
+
+pub lam AtomicCap (dev: SpaceDevice): * = [
+    space_mask: Nat,
+    table:      OpDTypeTable 8,
+    run:        [sp: Idx dev#n_spaces]
+              → [op: Idx 8]
+              → [dt: DType]
+              → [OpDTypeMem (op, dt, table)]
+              → [ml_d: MemLayout]
+              → [layout.StrideAligned (ml_d#0₃, ml_d#2₃, dtype_bytes dt)]
+              → dev#state
+              → TensorViewMut dev sp dt ml_d
+              → dev#state,
+];
+
+pub lam atomic_space_mask (dev: SpaceDevice) (c: AtomicCap dev): Nat            = c#(0:(Idx 3));
+pub lam atomic_table      (dev: SpaceDevice) (c: AtomicCap dev): OpDTypeTable 8 = c#(1:(Idx 3));
+pub lam atomic_run        (dev: SpaceDevice) (c: AtomicCap dev) = c#(2:(Idx 3));
+
+/// ### Group 6: Execution / Launch Model
+///
+/// Kept in universe `*` via concrete `LaunchCoords` and `[coords: LaunchCoords] → dev#state → dev#state`.
+pub lam LaunchCap (dev: SpaceDevice): * = [
+    max_block_dim:   Nat,
+    max_cluster_dim: Nat,
+    max_smem_bytes:  Nat,
+    cube_vec_ratio:  Nat,
+    launch:          [cfg: LaunchConfig, body: [coords: LaunchCoords] → dev#state → dev#state]
+                   → dev#state → dev#state,
+];
+
+pub lam launch_max_block   (dev: SpaceDevice) (c: LaunchCap dev): Nat = c#(0:(Idx 5));
+pub lam launch_max_cluster (dev: SpaceDevice) (c: LaunchCap dev): Nat = c#(1:(Idx 5));
+pub lam launch_max_smem    (dev: SpaceDevice) (c: LaunchCap dev): Nat = c#(2:(Idx 5));
+pub lam launch_cv_ratio    (dev: SpaceDevice) (c: LaunchCap dev): Nat = c#(3:(Idx 5));
+pub lam launch_run         (dev: SpaceDevice) (c: LaunchCap dev) = c#(4:(Idx 5));
+
+/// ## `CapabilityDict dev` (22 `option.Opt` Slots, Universe `*`)
+///
+/// Wraps a capability value into `option.Opt T` with an explicit target type
+/// `T` so MimIR preserves dependent `Sigma` binders inside the `Union`.
+pub lam cap_some (T: *) (v: T): option.Opt T = v inj option.Opt T;
+
+pub lam CapabilityDict (dev: SpaceDevice): * = [
+    copy:            option.Opt (CopyCap dev),
+    fused_copy:      option.Opt (FusedCopyCap dev),
+    ew_unary:        option.Opt (EwUnaryCap dev),
+    ew_binary:       option.Opt (EwBinaryCap dev),
+    ew_ternary:      option.Opt (EwTernaryCap dev),
+    ew_cmp:          option.Opt (EwCmpCap dev),
+    ew_select:       option.Opt (EwSelectCap dev),
+    ew_cast:         option.Opt (EwCastCap dev),
+    fill_arange:     option.Opt (FillArangeCap dev),
+    broadcast:       option.Opt (BroadcastCap dev),
+    transpose:       option.Opt (TransposeCap dev),
+    reduce:          option.Opt (ReduceCap dev),
+    scan:            option.Opt (ScanCap dev),
+    pad_concat:      option.Opt (PadConcatCap dev),
+    interleave:      option.Opt (InterleaveCap dev),
+    gather_scatter:  option.Opt (GatherScatterCap dev),
+    sort:            option.Opt (SortCap dev),
+    mma:             option.Opt (MmaCap dev),
+    pipe_sync:       option.Opt (PipeSyncCap dev),
+    warp_collective: option.Opt (WarpCollectiveCap dev),
+    atomic:          option.Opt (AtomicCap dev),
+    launch:          option.Opt (LaunchCap dev),
+];
+
+pub lam cap_copy            (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (CopyCap dev)           = d#(0:(Idx 22));
+pub lam cap_fused_copy      (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (FusedCopyCap dev)      = d#(1:(Idx 22));
+pub lam cap_ew_unary        (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (EwUnaryCap dev)        = d#(2:(Idx 22));
+pub lam cap_ew_binary       (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (EwBinaryCap dev)       = d#(3:(Idx 22));
+pub lam cap_ew_ternary      (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (EwTernaryCap dev)      = d#(4:(Idx 22));
+pub lam cap_ew_cmp          (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (EwCmpCap dev)          = d#(5:(Idx 22));
+pub lam cap_ew_select       (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (EwSelectCap dev)       = d#(6:(Idx 22));
+pub lam cap_ew_cast         (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (EwCastCap dev)         = d#(7:(Idx 22));
+pub lam cap_fill_arange     (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (FillArangeCap dev)     = d#(8:(Idx 22));
+pub lam cap_broadcast       (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (BroadcastCap dev)      = d#(9:(Idx 22));
+pub lam cap_transpose       (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (TransposeCap dev)      = d#(10:(Idx 22));
+pub lam cap_reduce          (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (ReduceCap dev)         = d#(11:(Idx 22));
+pub lam cap_scan            (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (ScanCap dev)           = d#(12:(Idx 22));
+pub lam cap_pad_concat      (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (PadConcatCap dev)      = d#(13:(Idx 22));
+pub lam cap_interleave      (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (InterleaveCap dev)     = d#(14:(Idx 22));
+pub lam cap_gather_scatter  (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (GatherScatterCap dev)  = d#(15:(Idx 22));
+pub lam cap_sort            (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (SortCap dev)           = d#(16:(Idx 22));
+pub lam cap_mma             (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (MmaCap dev)            = d#(17:(Idx 22));
+pub lam cap_pipe_sync       (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (PipeSyncCap dev)       = d#(18:(Idx 22));
+pub lam cap_warp_collective (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (WarpCollectiveCap dev) = d#(19:(Idx 22));
+pub lam cap_atomic          (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (AtomicCap dev)         = d#(20:(Idx 22));
+pub lam cap_launch          (dev: SpaceDevice) (d: CapabilityDict dev): option.Opt (LaunchCap dev)         = d#(21:(Idx 22));
+
+/// ## Fallback-Policy Dispatchers
+///
+pub lam dispatch_ew_binary (dev: SpaceDevice) (policy: FallbackPolicy) (d: CapabilityDict dev): EwBinaryCap dev =
+    match policy with
+        | strict         => require_cap (cap_ew_binary dev d)
+        | allow_fallback => require_cap (cap_ew_binary dev d);
+
+pub lam dispatch_mma (dev: SpaceDevice) (policy: FallbackPolicy) (d: CapabilityDict dev): MmaCap dev =
+    match policy with
+        | strict         => require_cap (cap_mma dev d)
+        | allow_fallback => require_cap (cap_mma dev d);
+
+pub lam dispatch_fused_copy (dev: SpaceDevice) (policy: FallbackPolicy) (d: CapabilityDict dev): FusedCopyCap dev =
+    match policy with
+        | strict         => require_cap (cap_fused_copy dev d)
+        | allow_fallback => require_cap (cap_fused_copy dev d);
+
+pub lam dispatch_warp_collective (dev: SpaceDevice) (policy: FallbackPolicy) (d: CapabilityDict dev): WarpCollectiveCap dev =
+    match policy with
+        | strict         => require_cap (cap_warp_collective dev d)
+        | allow_fallback => require_cap (cap_warp_collective dev d);
+
+/// Policy-gated staging extraction: under `strict`, rejects any `mma_c_to_vec`
+/// adapter whose `TransitionCost#needs_gm_workspace == tt` (e.g. Ascend 910B).
+pub lam dispatch_mma_c_to_vec (dev: SpaceDevice) (r: RoleSpaces dev) (policy: FallbackPolicy)
+    (bundle: StagingBundle dev r):
+    [pf: RequireNoGmSpill (policy, stage_in_cost dev (sp_mma_c_of dev r) (sp_vec_of dev r) (stage_mma_c_to_vec dev r bundle))]
+    → RoleStageIn dev (sp_mma_c_of dev r) (sp_vec_of dev r) =
+    λ (_: RequireNoGmSpill (policy, stage_in_cost dev (sp_mma_c_of dev r) (sp_vec_of dev r) (stage_mma_c_to_vec dev r bundle))):
+      RoleStageIn dev (sp_mma_c_of dev r) (sp_vec_of dev r) =
+        stage_mma_c_to_vec dev r bundle;
+
+pub lam with_mma_c_to_vec (dev: SpaceDevice) (r: RoleSpaces dev) (policy: FallbackPolicy)
+    (bundle: StagingBundle dev r):
+    RoleStageIn dev (sp_mma_c_of dev r) (sp_vec_of dev r) =
+    let s = stage_mma_c_to_vec dev r bundle;
+    (require_no_gm_spill (policy, stage_in_cost dev (sp_mma_c_of dev r) (sp_vec_of dev r) s), s)#1₂;
+///
+/// ## Observable Hardware State & Backend Lowering Markers
+///
+/// Unnormalized axioms so `mim.exe -o -` visibly proves 0-hop erasure vs
+/// 1-hop vs 2-hop lowering in `StagingBundle` and capability dispatches.
+///
+axm HWState: *;
+axm hw_ptr: [dev_id: Nat, n_sp: Nat, sp: Idx n_sp, T: *] → *;
+axm hw_alloc: [dev_id: Nat, n_sp: Nat, sp: Idx n_sp] → {T: *} → HWState → T → [HWState, hw_ptr (dev_id, n_sp, sp, T)];
+axm hw_load:  [dev_id: Nat, n_sp: Nat, sp: Idx n_sp] → {T: *} → HWState → hw_ptr (dev_id, n_sp, sp, T) → T;
+axm hw_lea:   [dev_id: Nat, n_sp: Nat, sp: Idx n_sp] → {n: Nat, Ts: «n; *»} → [_: hw_ptr (dev_id, n_sp, sp, «i: n; Ts#i»), i: Idx n] → hw_ptr (dev_id, n_sp, sp, Ts#i);
+axm hw_store: [dev_id: Nat, n_sp: Nat, sp: Idx n_sp] → {T: *} → HWState → T → hw_ptr (dev_id, n_sp, sp, T) → HWState;
+axm hw_stage_view: [dev_id: Nat, n_sp: Nat, sp: Idx n_sp, dt: DType, ml: MemLayout] → HWState → hw_ptr (dev_id, n_sp, sp, «layout.range_size (ml#0₃); dtype_ty dt»);
+axm hw_stage_mut:  [dev_id: Nat, n_sp: Nat, sp: Idx n_sp, dt: DType, ml: MemLayout] → HWState → hw_ptr (dev_id, n_sp, sp, «layout.range_size (ml#0₃); dtype_ty dt»);
+
+axm marker_memcpy:           HWState → HWState;
+axm marker_host_copy:        HWState → HWState;
+axm marker_peer_copy:        HWState → HWState;
+axm marker_gm_load_ub:       HWState → HWState;
+axm marker_gm_store:         HWState → HWState;
+axm marker_nd2nz:            HWState → HWState;
+axm marker_nz2nd:            HWState → HWState;
+axm marker_l1_to_l0a:        HWState → HWState;
+axm marker_l1_to_l0b:        HWState → HWState;
+axm marker_ub_copy:          HWState → HWState;
+axm marker_fixpipe_gm:       HWState → HWState;
+axm marker_fixpipe_ws:       HWState → HWState;
+axm marker_cross_flag:       HWState → HWState;
+axm marker_mmad_l1:          HWState → HWState;
+axm marker_vunary:           HWState → HWState;
+axm marker_vadd:             HWState → HWState;
+axm marker_vfma:             HWState → HWState;
+axm marker_vcmp:             HWState → HWState;
+axm marker_vsel:             HWState → HWState;
+axm marker_vcast:            HWState → HWState;
+axm marker_vfill:            HWState → HWState;
+axm marker_vbrc:             HWState → HWState;
+axm marker_vtranspose:       HWState → HWState;
+axm marker_vreduce:          HWState → HWState;
+axm marker_vscan:            HWState → HWState;
+axm marker_vpad_concat:      HWState → HWState;
+axm marker_vinterleave:      HWState → HWState;
+axm marker_vgather_scatter:  HWState → HWState;
+axm marker_vsort:            HWState → HWState;
+axm marker_tma_load:         HWState → HWState;
+axm marker_tma_store:        HWState → HWState;
+axm marker_tma_reduce_store: HWState → HWState;
+axm marker_cp_async:         HWState → HWState;
+axm marker_ldmatrix_trans:   HWState → HWState;
+axm marker_stmatrix:         HWState → HWState;
+axm marker_wgmma:            HWState → HWState;
+axm marker_tcgen05_mma:      HWState → HWState;
+axm marker_tcgen05_ld:       HWState → HWState;
+axm marker_tcgen05_st:       HWState → HWState;
+axm marker_tcgen05_cp:       HWState → HWState;
+axm marker_pipe_sync:        HWState → HWState;
+axm marker_warp_shfl:        HWState → HWState;
+axm marker_atomic:           HWState → HWState;
+axm marker_launch:           HWState → HWState;
+
+pub lam make_hw_sdevice (dev_id: Nat) (n_sp: Nat) (spaces: «n_sp; MemSpaceDesc») (n_pipes: Nat): SpaceDevice = (
+    n_sp,
+    spaces,
+    n_pipes,
+    HWState,
+    λ (sp: Idx n_sp, T: *): * = hw_ptr (dev_id, n_sp, sp, T),
+    λ (sp: Idx n_sp) {T: *} (st: HWState) (v: T): [HWState, hw_ptr (dev_id, n_sp, sp, T)] =
+        hw_alloc (dev_id, n_sp, sp) st v,
+    λ (sp: Idx n_sp) {T: *} (st: HWState) (p: hw_ptr (dev_id, n_sp, sp, T)): T =
+        hw_load (dev_id, n_sp, sp) st p,
+    λ (sp: Idx n_sp) {n: Nat, Ts: «n; *»} (p: hw_ptr (dev_id, n_sp, sp, «i: n; Ts#i»), i: Idx n): hw_ptr (dev_id, n_sp, sp, Ts#i) =
+        hw_lea (dev_id, n_sp, sp) (p, i),
+    λ (sp: Idx n_sp) {T: *} (st: HWState) (v: T) (p: hw_ptr (dev_id, n_sp, sp, T)): HWState =
+        hw_store (dev_id, n_sp, sp) st v p,
+);
+
+pub lam stml_id (_: DType, ml_in: MemLayout): MemLayout = ml_in;
+pub lam stml_nd_2d (_: DType, ml_in: MemLayout): MemLayout = ml_as_nd_2d ml_in;
+pub lam stml_nz_2d (dt: DType, ml_in: MemLayout): MemLayout = ml_as_nz_2d dt ml_in;
+pub lam stml_wgmma_a (dt: DType, ml_in: MemLayout): MemLayout = ml_as_wgmma_a dt ml_in;
+pub lam stml_wgmma_b (dt: DType, ml_in: MemLayout): MemLayout = ml_as_wgmma_b dt ml_in;
+
+/// Shared zero-hop identity staging adapter constructor (used whenever
+/// `sp_from == sp_to` and no layout conversion is needed).
+pub lam make_noop_stage_in (dev: SpaceDevice) (sp: Idx dev#n_spaces): RoleStageIn dev sp sp = (
+    (0, ff),
+    stml_id,
+    λ {R: *} (dt: DType) (ml_in: MemLayout)
+      (body: dev#state → TensorView dev sp dt (stml_id (dt, ml_in)) → [dev#state, R])
+      (st: dev#state) (src: TensorView dev sp dt ml_in): [dev#state, R] =
+        body st src,
+);
+
+pub lam make_noop_stage_out (dev: SpaceDevice) (sp: Idx dev#n_spaces): RoleStageOut dev sp sp = (
+    (0, ff),
+    stml_id,
+    λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+      (body: dev#state → TensorViewMut dev sp dt_in (stml_id (dt_out, ml_out)) → dev#state)
+      (st: dev#state) (dst: TensorViewMut dev sp dt_out ml_out): dev#state =
+        body st (dst#0₂, dst#1₂),
+);
+
+/// Helper constructors for common capability stubs on hardware model devices.
+pub lam make_hw_unary (dev: SpaceDevice) (sp: Idx dev#n_spaces) (in_req: MemLayoutReq) (out_req: MemLayoutReq)
+    (tbl: OpDTypeTable 21) (prec: PrecisionMode) (mk: dev#state → dev#state): EwUnaryCap dev = (
+    sp, in_req, out_req, tbl, prec,
+    λ (_op: Idx 21) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl))
+      (_ml_s: MemLayout) (_ml_d: MemLayout) (_sh: layout.ShapeEq (_ml_s#0₃) (_ml_d#0₃))
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_binary (dev: SpaceDevice) (sp: Idx dev#n_spaces) (in_req: MemLayoutReq) (out_req: MemLayoutReq)
+    (tbl: OpDTypeTable 14) (mk: dev#state → dev#state): EwBinaryCap dev = (
+    sp, in_req, out_req, tbl,
+    λ (_op: Idx 14) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl))
+      (_ml_a: MemLayout) (_ml_b: MemLayout) (_ml_d: MemLayout)
+      (_sa: layout.ShapeEq (_ml_a#0₃) (_ml_d#0₃))
+      (_sb: layout.ShapeEq (_ml_b#0₃) (_ml_d#0₃))
+      (_pa: MemLayoutSatisfies (in_req, _dt, _ml_a))
+      (_pb: MemLayoutSatisfies (in_req, _dt, _ml_b))
+      (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_a: TensorView dev sp _dt _ml_a) (_b: TensorView dev sp _dt _ml_b)
+      (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_ternary (dev: SpaceDevice) (sp: Idx dev#n_spaces) (in_req: MemLayoutReq) (out_req: MemLayoutReq)
+    (tbl: OpDTypeTable 4) (mk: dev#state → dev#state): EwTernaryCap dev = (
+    sp, in_req, out_req, tbl,
+    λ (_op: Idx 4) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl))
+      (_ml_a: MemLayout) (_ml_b: MemLayout) (_ml_c: MemLayout) (_ml_d: MemLayout)
+      (_sa: layout.ShapeEq (_ml_a#0₃) (_ml_d#0₃))
+      (_sb: layout.ShapeEq (_ml_b#0₃) (_ml_d#0₃))
+      (_sc: layout.ShapeEq (_ml_c#0₃) (_ml_d#0₃))
+      (_pa: MemLayoutSatisfies (in_req, _dt, _ml_a))
+      (_pb: MemLayoutSatisfies (in_req, _dt, _ml_b))
+      (_pc: MemLayoutSatisfies (in_req, _dt, _ml_c))
+      (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_a: TensorView dev sp _dt _ml_a) (_b: TensorView dev sp _dt _ml_b)
+      (_c: TensorView dev sp _dt _ml_c) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_cmp (dev: SpaceDevice) (sp: Idx dev#n_spaces) (mask_dt: DType)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (tbl: OpDTypeTable 6) (mk: dev#state → dev#state): EwCmpCap dev = (
+    sp, mask_dt, in_req, out_req, tbl,
+    λ (_op: Idx 6) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl))
+      (_ml_a: MemLayout) (_ml_b: MemLayout) (_ml_d: MemLayout)
+      (_sa: layout.ShapeEq (_ml_a#0₃) (_ml_d#0₃))
+      (_sb: layout.ShapeEq (_ml_b#0₃) (_ml_d#0₃))
+      (_pa: MemLayoutSatisfies (in_req, _dt, _ml_a))
+      (_pb: MemLayoutSatisfies (in_req, _dt, _ml_b))
+      (_pd: MemLayoutSatisfies (out_req, mask_dt, _ml_d))
+      (st: dev#state) (_a: TensorView dev sp _dt _ml_a) (_b: TensorView dev sp _dt _ml_b)
+      (_d: TensorViewMut dev sp mask_dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_select (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (cond_mask: DTypeMask) (arm_mask: DTypeMask) (in_req: MemLayoutReq) (out_req: MemLayoutReq) (mk: dev#state → dev#state): EwSelectCap dev = (
+    sp, cond_mask, arm_mask, in_req, out_req,
+    λ (_cdt: DType) (_mc: DTypeMem (_cdt, cond_mask))
+      (_dt: DType) (_ma: DTypeMem (_dt, arm_mask))
+      (_ml_c: MemLayout) (_ml_t: MemLayout) (_ml_f: MemLayout) (_ml_d: MemLayout)
+      (_sc: layout.ShapeEq (_ml_c#0₃) (_ml_d#0₃))
+      (_st: layout.ShapeEq (_ml_t#0₃) (_ml_d#0₃))
+      (_sf: layout.ShapeEq (_ml_f#0₃) (_ml_d#0₃))
+      (_pc: MemLayoutSatisfies (in_req, _cdt, _ml_c))
+      (_pt: MemLayoutSatisfies (in_req, _dt, _ml_t))
+      (_pf: MemLayoutSatisfies (in_req, _dt, _ml_f))
+      (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_c: TensorView dev sp _cdt _ml_c) (_t: TensorView dev sp _dt _ml_t)
+      (_f: TensorView dev sp _dt _ml_f) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_cast (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (rules: CastRuleList) (mk: dev#state → dev#state): EwCastCap dev = (
+    sp, in_req, out_req, rules,
+    λ (_ds: DType) (_dd: DType) (_rm: RoundMode) (_mr: CastRuleMem ((_ds, _dd, _rm), rules))
+      (_ml_s: MemLayout) (_ml_d: MemLayout) (_sh: layout.ShapeEq (_ml_s#0₃) (_ml_d#0₃))
+      (_ps: MemLayoutSatisfies (in_req, _ds, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dd, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _ds _ml_s) (_d: TensorViewMut dev sp _dd _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_fill_arange (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (out_req: MemLayoutReq) (dtypes: DTypeMask) (mk: dev#state → dev#state): FillArangeCap dev = (
+    sp, out_req, dtypes,
+    λ (_op: FillArangeOp) (_dt: DType) (_m: DTypeMem (_dt, dtypes))
+      (_ml_d: MemLayout) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_broadcast (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (dtypes: DTypeMask) (mk: dev#state → dev#state): BroadcastCap dev = (
+    sp, in_req, out_req, dtypes,
+    λ (_dt: DType) (_m: DTypeMem (_dt, dtypes))
+      (_ml_s: MemLayout) (_ml_d: MemLayout) (_axes: layout.IntTuple)
+      (_pb: layout.Broadcastable (_ml_s#0₃) (_ml_d#0₃) _axes)
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_transpose (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (dtypes: DTypeMask) (mk: dev#state → dev#state): TransposeCap dev = (
+    sp, in_req, out_req, dtypes,
+    λ (_dt: DType) (_m: DTypeMem (_dt, dtypes))
+      (_ml_s: MemLayout) (_ml_d: MemLayout) (_perm: layout.IntTuple)
+      (_pp: layout.Permuted (_ml_s#0₃) (_ml_d#0₃) _perm)
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_reduce (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (tbl: OpDTypeTable 9) (has_idx: Bool) (scratch: Nat) (mk: dev#state → dev#state): ReduceCap dev = (
+    sp, in_req, out_req, tbl, has_idx, scratch,
+    λ (_op: Idx 9) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl))
+      (_ml_s: MemLayout) (_ml_d: MemLayout) (_ax: Nat) (_kd: Bool)
+      (_pr: layout.Reduced (_ml_s#0₃) (_ml_d#0₃) (_ax, _kd))
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_scan (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (tbl: OpDTypeTable 2) (mk: dev#state → dev#state): ScanCap dev = (
+    sp, in_req, out_req, tbl,
+    λ (_op: Idx 2) (_inc: Bool) (_ax: Nat) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl))
+      (_ml_s: MemLayout) (_ml_d: MemLayout) (_sh: layout.ShapeEq (_ml_s#0₃) (_ml_d#0₃))
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_pad_concat (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (dtypes: DTypeMask) (mk: dev#state → dev#state): PadConcatCap dev = (
+    sp, in_req, out_req, dtypes,
+    λ (_op: PadConcatOp) (_ax: Nat) (_dt: DType) (_m: DTypeMem (_dt, dtypes))
+      (_ml_s: MemLayout) (_ml_d: MemLayout)
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_interleave (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (dtypes: DTypeMask) (mk: dev#state → dev#state): InterleaveCap dev = (
+    sp, in_req, out_req, dtypes,
+    λ (_op: InterleaveOp) (_k: Nat) (_dt: DType) (_m: DTypeMem (_dt, dtypes))
+      (_ml_s: MemLayout) (_ml_d: MemLayout)
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_gather_scatter (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (dtypes: DTypeMask) (mk: dev#state → dev#state): GatherScatterCap dev = (
+    sp, in_req, out_req, dtypes,
+    λ (_op: GatherScatterOp) (_bound: Nat) (_dt: DType) (_m: DTypeMem (_dt, dtypes))
+      (_ml_s: MemLayout) (_ml_d: MemLayout)
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_idx: dev#ptr (sp, Idx _bound))
+      (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_sort (dev: SpaceDevice) (sp: Idx dev#n_spaces)
+    (in_req: MemLayoutReq) (out_req: MemLayoutReq) (dtypes: DTypeMask) (mk: dev#state → dev#state): SortCap dev = (
+    sp, in_req, out_req, dtypes,
+    λ (_op: SortOp) (_dt: DType) (_m: DTypeMem (_dt, dtypes))
+      (_ml_s: MemLayout) (_ml_d: MemLayout) (_sh: layout.ShapeEq (_ml_s#0₃) (_ml_d#0₃))
+      (_ps: MemLayoutSatisfies (in_req, _dt, _ml_s)) (_pd: MemLayoutSatisfies (out_req, _dt, _ml_d))
+      (st: dev#state) (_s: TensorView dev sp _dt _ml_s) (_d: TensorViewMut dev sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_pipe_sync (dev: SpaceDevice) (blk: Bool) (mbarrier: Bool) (cluster: Bool) (mk: dev#state → dev#state): PipeSyncCap dev = (
+    blk, mbarrier, cluster,
+    λ (_p: Idx dev#n_pipes) (st: dev#state): dev#state = mk st,
+    λ (_s: Idx dev#n_pipes, _d: Idx dev#n_pipes, _ev: Nat) (st: dev#state): dev#state = mk st,
+    λ (_s: Idx dev#n_pipes, _d: Idx dev#n_pipes, _ev: Nat) (st: dev#state): dev#state = mk st,
+    λ (_sc: SyncScope) (st: dev#state): dev#state = mk st,
+);
+
+pub lam make_hw_warp_coll (dev: SpaceDevice) (wsize: Nat) (dtypes: DTypeMask) (mk: dev#state → dev#state): WarpCollectiveCap dev = (
+    wsize, dtypes,
+    λ (_op: WarpCollOp) (_w: Nat) (_pw: layout.NatEq (core.nat.rem (wsize, _w), 0))
+      (_dt: DType) (_m: DTypeMem (_dt, dtypes)) (st: dev#state): dev#state =
+        mk st,
+);
+
+pub lam make_hw_atomic (dev: SpaceDevice) (sp_mask: Nat) (tbl: OpDTypeTable 8) (mk: dev#state → dev#state): AtomicCap dev = (
+    sp_mask, tbl,
+    λ (_sp: Idx dev#n_spaces) (_op: Idx 8) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl))
+      (_ml_d: MemLayout) (_sa: layout.StrideAligned (_ml_d#0₃, _ml_d#2₃, dtype_bytes _dt))
+      (st: dev#state) (_d: TensorViewMut dev _sp _dt _ml_d): dev#state =
+        mk st,
+);
+
+pub lam make_hw_launch (dev: SpaceDevice) (max_blk: Nat) (max_cls: Nat) (max_smem: Nat) (cv_ratio: Nat) (mk: dev#state → dev#state): LaunchCap dev = (
+    max_blk, max_cls, max_smem, cv_ratio,
+    λ (_cfg: LaunchConfig, body: [coords: LaunchCoords] → dev#state → dev#state) (st: dev#state): dev#state =
+        body (0, 0, 0, 0, 0, 0) (mk st),
+);
+
+/// Shared cast/mma dtype lists used across profiles.
+pub let std_casts: CastRuleList =
+    CastRuleList#cons ((DType#f32, DType#f16, RoundMode#rne),
+    CastRuleList#cons ((DType#f16, DType#f32, RoundMode#rne),
+    CastRuleList#cons ((DType#f32, DType#bf16, RoundMode#rne),
+    CastRuleList#cons ((DType#bf16, DType#f32, RoundMode#rne),
+    CastRuleList#cons ((DType#f32, DType#fp8_e4m3, RoundMode#sat_finite),
+    CastRuleList#cons ((DType#f32, DType#fp8_e5m2, RoundMode#sat_finite),
+    CastRuleList#cons ((DType#i32_, DType#f32, RoundMode#rne),
+    CastRuleList#cons ((DType#f32, DType#i32_, RoundMode#trunc),
+    CastRuleList#nil))))))));
+
+pub let std_mma_pairs: DTypePairList =
+    DTypePairList#cons ((DType#f32, DType#f32),
+    DTypePairList#cons ((DType#f32, DType#f16),
+    DTypePairList#cons ((DType#f32, DType#bf16),
+    DTypePairList#cons ((DType#f16, DType#f16),
+    DTypePairList#cons ((DType#i32_, DType#i32_),
+    DTypePairList#nil)))));
+
+pub let ascend_mma_quads: MmaDTypeList =
+    MmaDTypeList#cons ((DType#f16, DType#f16, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#f16, DType#f16, DType#f16, DType#f16),
+    MmaDTypeList#cons ((DType#bf16, DType#bf16, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#i8_, DType#i8_, DType#i32_, DType#i32_),
+    MmaDTypeList#cons ((DType#f32, DType#f32, DType#f32, DType#f32),
+    MmaDTypeList#nil)))));
+
+pub let cuda_mma_quads: MmaDTypeList =
+    MmaDTypeList#cons ((DType#f16, DType#f16, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#f16, DType#f16, DType#f16, DType#f16),
+    MmaDTypeList#cons ((DType#bf16, DType#bf16, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#fp8_e4m3, DType#fp8_e4m3, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#fp8_e5m2, DType#fp8_e5m2, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#tf32, DType#tf32, DType#f32, DType#f32),
+    MmaDTypeList#nil))))));
+
+pub let host_mma_quads: MmaDTypeList =
+    MmaDTypeList#cons ((DType#f16, DType#f16, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#f16, DType#f16, DType#f16, DType#f16),
+    MmaDTypeList#cons ((DType#bf16, DType#bf16, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#f32, DType#f32, DType#f32, DType#f32),
+    MmaDTypeList#cons ((DType#f64, DType#f64, DType#f64, DType#f64),
+    MmaDTypeList#nil)))));
+
+///
+/// ## Profile 1: `dummy` (Executable Reference Semantics for `copy`, `ew_binary`, `reduce`, `mma`)
+///
+pub let dummy_spaces: «1; MemSpaceDesc» = (0, 1, 0, ff, tt);
+
+pub let dummy_sdevice: SpaceDevice = (
+    1,
+    dummy_spaces,
+    1,
+    Nat → Nat,
+    λ (_: Idx 1, T: *): * = T,
+    λ (_: Idx 1) {T: *} (st: Nat → Nat) (v: T): [(Nat → Nat), T] = (st, v),
+    λ (_: Idx 1) {T: *} (_: Nat → Nat) (p: T): T = p,
+    λ (_: Idx 1) {n: Nat, Ts: «n; *»} (p: «i: n; Ts#i», i: Idx n): Ts#i = p#i,
+    λ (_: Idx 1) {T: *} (st: Nat → Nat) (_: T) (_: T): (Nat → Nat) = st,
+);
+
+pub let dummy_roles: RoleSpaces dummy_sdevice =
+    (0:(Idx 1), 0:(Idx 1), 0:(Idx 1), 0:(Idx 1), 0:(Idx 1));
+
+pub let dummy_host_sp: Idx 1 = 0:(Idx 1);
+
+pub let dummy_edge_copy: CopyEdge dummy_sdevice = (
+    ExecCtx#host, dummy_host_sp, dummy_host_sp, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 1, req_any, req_any, PadMode#none, mask_all_17,
+);
+
+pub let dummy_atom_mma: MmaAtom dummy_sdevice = (
+    dummy_host_sp, dummy_host_sp, dummy_host_sp,
+    MmaDTypeList#cons ((DType#nat_, DType#nat_, DType#nat_, DType#nat_), MmaDTypeList#nil),
+    req_any, req_any, req_any, copy_sync_sync 1, ExecScope#host_thread,
+);
+
+/// Concrete executable `Nat` reference operations for `dummy`.
+pub lam dummy_exec_copy (n: Nat) (src: «n; Nat»): Nat → Nat =
+    λ (j: Nat): Nat = src#(core.idx 0 n j);
+
+pub lam dummy_exec_ew_add (n: Nat) (a: «n; Nat») (b: «n; Nat»): Nat → Nat =
+    λ (j: Nat): Nat =
+        let idx = core.idx 0 n j;
+        core.nat.add (a#idx, b#idx);
+
+pub lam dummy_exec_reduce_sum (n: Nat) (a: «n; Nat»): Nat =
+    // Direct fold over a 1D Nat buffer when `n` is concrete (used by lit tests).
+    a#(core.idx 0 n 0);
+
+pub lam dummy_exec_mma_1d (k: Nat) (a: «k; Nat») (b: «k; Nat»): Nat =
+    core.nat.mul (a#(core.idx 0 k 0), b#(core.idx 0 k 0));
+
+pub let dummy_caps: CapabilityDict dummy_sdevice = (
+    cap_some (CopyCap dummy_sdevice) (
+        1,
+        dummy_edge_copy,
+        λ (_ei: Idx 1) (_dt: DType) (_m: DTypeMem (_dt, mask_all_17))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: CopyRelSatisfies CopyRel#same_layout (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (req_any, _dt, _ml_s))
+          (_pd: MemLayoutSatisfies (req_any, _dt, _ml_d))
+          (st: Nat → Nat) (_s: TensorView dummy_sdevice dummy_host_sp _dt _ml_s)
+          (_d: TensorViewMut dummy_sdevice dummy_host_sp _dt _ml_d):
+          [(Nat → Nat), CopyCompletion dummy_sdevice (copy_sync_sync 1)] =
+            (st, copy_done),
+    ),
+    option.none (FusedCopyCap dummy_sdevice),
+    option.none (EwUnaryCap dummy_sdevice),
+    cap_some (EwBinaryCap dummy_sdevice) (
+        dummy_host_sp, req_any, req_any_nobrc, tbl14 mask_nat,
+        λ (_op: Idx 14) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl14 mask_nat))
+          (_ml_a: MemLayout) (_ml_b: MemLayout) (_ml_d: MemLayout)
+          (_sa: layout.ShapeEq (_ml_a#0₃) (_ml_d#0₃))
+          (_sb: layout.ShapeEq (_ml_b#0₃) (_ml_d#0₃))
+          (_pa: MemLayoutSatisfies (req_any, _dt, _ml_a))
+          (_pb: MemLayoutSatisfies (req_any, _dt, _ml_b))
+          (_pd: MemLayoutSatisfies (req_any_nobrc, _dt, _ml_d))
+          (st: Nat → Nat) (_a: TensorView dummy_sdevice dummy_host_sp _dt _ml_a)
+          (_b: TensorView dummy_sdevice dummy_host_sp _dt _ml_b)
+          (_d: TensorViewMut dummy_sdevice dummy_host_sp _dt _ml_d): (Nat → Nat) = st,
+    ),
+    option.none (EwTernaryCap dummy_sdevice),
+    option.none (EwCmpCap dummy_sdevice),
+    option.none (EwSelectCap dummy_sdevice),
+    option.none (EwCastCap dummy_sdevice),
+    option.none (FillArangeCap dummy_sdevice),
+    option.none (BroadcastCap dummy_sdevice),
+    option.none (TransposeCap dummy_sdevice),
+    cap_some (ReduceCap dummy_sdevice) (
+        dummy_host_sp, req_any, req_any_nobrc, tbl9 mask_nat, tt, 0,
+        λ (_op: Idx 9) (_dt: DType) (_m: OpDTypeMem (_op, _dt, tbl9 mask_nat))
+          (_ml_s: MemLayout) (_ml_d: MemLayout) (_ax: Nat) (_kd: Bool)
+          (_pr: layout.Reduced (_ml_s#0₃) (_ml_d#0₃) (_ax, _kd))
+          (_ps: MemLayoutSatisfies (req_any, _dt, _ml_s))
+          (_pd: MemLayoutSatisfies (req_any_nobrc, _dt, _ml_d))
+          (st: Nat → Nat) (_s: TensorView dummy_sdevice dummy_host_sp _dt _ml_s)
+          (_d: TensorViewMut dummy_sdevice dummy_host_sp _dt _ml_d): (Nat → Nat) = st,
+    ),
+    option.none (ScanCap dummy_sdevice),
+    option.none (PadConcatCap dummy_sdevice),
+    option.none (InterleaveCap dummy_sdevice),
+    option.none (GatherScatterCap dummy_sdevice),
+    option.none (SortCap dummy_sdevice),
+    cap_some (MmaCap dummy_sdevice) (
+        1,
+        dummy_atom_mma,
+        λ (_ai: Idx 1) (_ta: DType) (_tb: DType) (_tc: DType) (_td: DType)
+          (_md: MmaDTypeMem ((_ta, _tb, _tc, _td), ma_dtypes dummy_sdevice dummy_atom_mma))
+          (_mlA: MemLayout) (_mlB: MemLayout) (_mlC: MemLayout)
+          (_mc: layout.MmaShapeCompat (_mlA#0₃) (_mlB#0₃) (_mlC#0₃))
+          (_pa: MemLayoutSatisfies (req_any, _ta, _mlA))
+          (_pb: MemLayoutSatisfies (req_any, _tb, _mlB))
+          (_pc: MemLayoutSatisfies (req_any, _tc, _mlC))
+          (_init: Bool) (st: Nat → Nat)
+          (_a: TensorView dummy_sdevice dummy_host_sp _ta _mlA)
+          (_b: TensorView dummy_sdevice dummy_host_sp _tb _mlB)
+          (_c: TensorViewMut dummy_sdevice dummy_host_sp _tc _mlC):
+          [(Nat → Nat), CopyCompletion dummy_sdevice (copy_sync_sync 1)] =
+            (st, copy_done),
+    ),
+    option.none (PipeSyncCap dummy_sdevice),
+    option.none (WarpCollectiveCap dummy_sdevice),
+    option.none (AtomicCap dummy_sdevice),
+    option.none (LaunchCap dummy_sdevice),
+);
+
+pub let dummy_staging: StagingBundle dummy_sdevice dummy_roles = (
+    make_noop_stage_in  dummy_sdevice dummy_host_sp,
+    make_noop_stage_out dummy_sdevice dummy_host_sp,
+    make_noop_stage_in  dummy_sdevice dummy_host_sp,
+    make_noop_stage_in  dummy_sdevice dummy_host_sp,
+    make_noop_stage_in  dummy_sdevice dummy_host_sp,
+    make_noop_stage_out dummy_sdevice dummy_host_sp,
+);
+
+///
+/// ## Profile 2: `cpu_host` (`Host(0)`, SIMD Elementwise, No Cube/TensorCore/Warp, 0-Hop Staging)
+///
+pub let cpu_spaces: «1; MemSpaceDesc» = (0, 1, 0, ff, tt);
+pub let cpu_device: SpaceDevice = make_hw_sdevice 1 1 cpu_spaces 1;
+pub let cpu_sp_host: Idx 1 = 0:(Idx 1);
+pub let cpu_roles: RoleSpaces cpu_device =
+    (cpu_sp_host, cpu_sp_host, cpu_sp_host, cpu_sp_host, cpu_sp_host);
+
+pub let cpu_edge_memcpy: CopyEdge cpu_device = (
+    ExecCtx#host, cpu_sp_host, cpu_sp_host, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 1, req_dense, req_dense, PadMode#none, mask_all_17,
+);
+
+pub let cpu_atom_mma: MmaAtom cpu_device = (
+    cpu_sp_host, cpu_sp_host, cpu_sp_host, host_mma_quads,
+    req_any, req_any, req_any_nobrc, copy_sync_sync 1, ExecScope#host_thread,
+);
+
+pub let cpu_caps: CapabilityDict cpu_device = (
+    cap_some (CopyCap cpu_device) (
+        1,
+        cpu_edge_memcpy,
+        λ (_ei: Idx 1) (_dt: DType) (_m: DTypeMem (_dt, mask_all_17))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: CopyRelSatisfies CopyRel#same_layout (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (req_dense, _dt, _ml_s))
+          (_pd: MemLayoutSatisfies (req_dense, _dt, _ml_d))
+          (st: HWState) (_s: TensorView cpu_device cpu_sp_host _dt _ml_s)
+          (_d: TensorViewMut cpu_device cpu_sp_host _dt _ml_d):
+          [HWState, CopyCompletion cpu_device (copy_sync_sync 1)] =
+            (marker_memcpy st, copy_done),
+    ),
+    option.none (FusedCopyCap cpu_device),
+    cap_some (EwUnaryCap cpu_device) (make_hw_unary cpu_device cpu_sp_host req_any req_any_nobrc (tbl21 mask_num_cpu) PrecisionMode#strict marker_vunary),
+    cap_some (EwBinaryCap cpu_device) (make_hw_binary cpu_device cpu_sp_host req_any req_any_nobrc (tbl14 mask_num_cpu) marker_vadd),
+    cap_some (EwTernaryCap cpu_device) (make_hw_ternary cpu_device cpu_sp_host req_any req_any_nobrc (tbl4 mask_fp_std) marker_vfma),
+    cap_some (EwCmpCap cpu_device) (make_hw_cmp cpu_device cpu_sp_host DType#bool_ req_any req_any_nobrc (tbl6 mask_num_cpu) marker_vcmp),
+    cap_some (EwSelectCap cpu_device) (make_hw_select cpu_device cpu_sp_host 0x00001 mask_all_17 req_any req_any_nobrc marker_vsel),
+    cap_some (EwCastCap cpu_device) (make_hw_cast cpu_device cpu_sp_host req_any req_any_nobrc std_casts marker_vcast),
+    cap_some (FillArangeCap cpu_device) (make_hw_fill_arange cpu_device cpu_sp_host req_any_nobrc mask_all_17 marker_vfill),
+    cap_some (BroadcastCap cpu_device) (make_hw_broadcast cpu_device cpu_sp_host req_any req_any_nobrc mask_all_17 marker_vbrc),
+    cap_some (TransposeCap cpu_device) (make_hw_transpose cpu_device cpu_sp_host req_any req_any_nobrc mask_all_17 marker_vtranspose),
+    cap_some (ReduceCap cpu_device) (make_hw_reduce cpu_device cpu_sp_host req_any req_any_nobrc (tbl9 mask_num_cpu) tt 0 marker_vreduce),
+    cap_some (ScanCap cpu_device) (make_hw_scan cpu_device cpu_sp_host req_any req_any_nobrc (tbl2 mask_num_cpu) marker_vscan),
+    cap_some (PadConcatCap cpu_device) (make_hw_pad_concat cpu_device cpu_sp_host req_any req_any_nobrc mask_all_17 marker_vpad_concat),
+    cap_some (InterleaveCap cpu_device) (make_hw_interleave cpu_device cpu_sp_host req_any req_any_nobrc mask_all_17 marker_vinterleave),
+    cap_some (GatherScatterCap cpu_device) (make_hw_gather_scatter cpu_device cpu_sp_host req_any req_any_nobrc mask_all_17 marker_vgather_scatter),
+    cap_some (SortCap cpu_device) (make_hw_sort cpu_device cpu_sp_host req_any req_any_nobrc mask_num_cpu marker_vsort),
+    cap_some (MmaCap cpu_device) (
+        1,
+        cpu_atom_mma,
+        λ (_ai: Idx 1) (_ta: DType) (_tb: DType) (_tc: DType) (_td: DType)
+          (_md: MmaDTypeMem ((_ta, _tb, _tc, _td), host_mma_quads))
+          (_mlA: MemLayout) (_mlB: MemLayout) (_mlC: MemLayout)
+          (_mc: layout.MmaShapeCompat (_mlA#0₃) (_mlB#0₃) (_mlC#0₃))
+          (_pa: MemLayoutSatisfies (req_any, _ta, _mlA))
+          (_pb: MemLayoutSatisfies (req_any, _tb, _mlB))
+          (_pc: MemLayoutSatisfies (req_any_nobrc, _tc, _mlC))
+          (_init: Bool) (st: HWState)
+          (_a: TensorView cpu_device cpu_sp_host _ta _mlA)
+          (_b: TensorView cpu_device cpu_sp_host _tb _mlB)
+          (_c: TensorViewMut cpu_device cpu_sp_host _tc _mlC):
+          [HWState, CopyCompletion cpu_device (copy_sync_sync 1)] =
+            (marker_memcpy st, copy_done),
+    ),
+    cap_some (PipeSyncCap cpu_device) (make_hw_pipe_sync cpu_device ff ff ff marker_pipe_sync),
+    option.none (WarpCollectiveCap cpu_device),
+    cap_some (AtomicCap cpu_device) (make_hw_atomic cpu_device 1 (tbl8 mask_int_all) marker_atomic),
+    cap_some (LaunchCap cpu_device) (make_hw_launch cpu_device 1 1 0 1 marker_launch),
+);
+
+pub let cpu_staging: StagingBundle cpu_device cpu_roles = (
+    (
+        (0, ff),
+        stml_id,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cpu_device cpu_sp_host dt (stml_id (dt, ml_in)) → [HWState, R])
+          (st: HWState) (src: TensorView cpu_device cpu_sp_host dt ml_in): [HWState, R] =
+            body st src,
+    ),
+    (
+        (0, ff),
+        stml_id,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut cpu_device cpu_sp_host dt_in (stml_id (dt_out, ml_out)) → HWState)
+          (st: HWState) (dst: TensorViewMut cpu_device cpu_sp_host dt_out ml_out): HWState =
+            body st (dst#0₂, dst#1₂),
+    ),
+    (
+        (0, ff),
+        stml_id,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cpu_device cpu_sp_host dt (stml_id (dt, ml_in)) → [HWState, R])
+          (st: HWState) (src: TensorView cpu_device cpu_sp_host dt ml_in): [HWState, R] =
+            body st src,
+    ),
+    (
+        (0, ff),
+        stml_id,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cpu_device cpu_sp_host dt (stml_id (dt, ml_in)) → [HWState, R])
+          (st: HWState) (src: TensorView cpu_device cpu_sp_host dt ml_in): [HWState, R] =
+            body st src,
+    ),
+    (
+        (0, ff),
+        stml_id,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cpu_device cpu_sp_host dt (stml_id (dt, ml_in)) → [HWState, R])
+          (st: HWState) (src: TensorView cpu_device cpu_sp_host dt ml_in): [HWState, R] =
+            body st src,
+    ),
+    (
+        (0, ff),
+        stml_id,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut cpu_device cpu_sp_host dt_in (stml_id (dt_out, ml_out)) → HWState)
+          (st: HWState) (dst: TensorViewMut cpu_device cpu_sp_host dt_out ml_out): HWState =
+            body st (dst#0₂, dst#1₂),
+    ),
+);
+
+///
+/// ## Profile 3: `ascend_910b` (Host=0, GM=1, L1=2, L0A=3, L0B=4, L0C=5, UB=6; 7 pipes)
+///
+pub let ascend_spaces: «7; MemSpaceDesc» = (
+    (0, 1,   0,       ff, tt), // 0: Host
+    (1, 32,  0,       ff, tt), // 1: GM
+    (2, 512, 1048576, tt, tt), // 2: L1 (1 MB)
+    (3, 512, 65536,   tt, ff), // 3: L0A (64 KB)
+    (4, 512, 65536,   tt, ff), // 4: L0B (64 KB)
+    (5, 512, 262144,  tt, ff), // 5: L0C (256 KB)
+    (6, 32,  2031616, tt, tt), // 6: UB (2031616 B)
+);
+pub let ascend_device: SpaceDevice = make_hw_sdevice 2 7 ascend_spaces 7;
+
+pub let ascend_sp_host: Idx 7 = 0:(Idx 7);
+pub let ascend_sp_gm:   Idx 7 = 1:(Idx 7);
+pub let ascend_sp_l1:   Idx 7 = 2:(Idx 7);
+pub let ascend_sp_l0a:  Idx 7 = 3:(Idx 7);
+pub let ascend_sp_l0b:  Idx 7 = 4:(Idx 7);
+pub let ascend_sp_l0c:  Idx 7 = 5:(Idx 7);
+pub let ascend_sp_ub:   Idx 7 = 6:(Idx 7);
+
+pub let pipe_s:    Idx 7 = 0:(Idx 7);
+pub let pipe_v:    Idx 7 = 1:(Idx 7);
+pub let pipe_m:    Idx 7 = 2:(Idx 7);
+pub let pipe_mte1: Idx 7 = 3:(Idx 7);
+pub let pipe_mte2: Idx 7 = 4:(Idx 7);
+pub let pipe_mte3: Idx 7 = 5:(Idx 7);
+pub let pipe_fix:  Idx 7 = 6:(Idx 7);
+
+pub let ascend_roles: RoleSpaces ascend_device =
+    (ascend_sp_gm, ascend_sp_ub, ascend_sp_l1, ascend_sp_l1, ascend_sp_l0c);
+
+/// 8 directed copy edges covering Host↔GM, GM↔UB, UB↔UB, GM→L1(nZ), L1→GM(nz2nd), L1→L0A(zZ), L1→L0B(zN)
+pub let ascend_edge_h2d: CopyEdge ascend_device = (
+    ExecCtx#host, ascend_sp_host, ascend_sp_gm, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 7, req_dense, req_dense, PadMode#none, mask_all_17,
+);
+pub let ascend_edge_d2h: CopyEdge ascend_device = (
+    ExecCtx#host, ascend_sp_gm, ascend_sp_host, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 7, req_dense, req_dense, PadMode#none, mask_all_17,
+);
+pub let ascend_edge_gm_ub: CopyEdge ascend_device = (
+    ExecCtx#kernel, ascend_sp_gm, ascend_sp_ub, ExecScope#unit_tile,
+    CopyRel#mode_size_eq, copy_sync_fifo 7 pipe_mte2, req_ub_2d_nobrc, req_ub_2d_nobrc, PadMode#zero, mask_all_17,
+);
+pub let ascend_edge_ub_gm: CopyEdge ascend_device = (
+    ExecCtx#kernel, ascend_sp_ub, ascend_sp_gm, ExecScope#unit_tile,
+    CopyRel#mode_size_eq, copy_sync_fifo 7 pipe_mte3, req_ub_2d_nobrc, req_ub_2d_nobrc, PadMode#none, mask_all_17,
+);
+pub let ascend_edge_ub_ub: CopyEdge ascend_device = (
+    ExecCtx#kernel, ascend_sp_ub, ascend_sp_ub, ExecScope#unit_tile,
+    CopyRel#same_layout, copy_sync_fifo 7 pipe_v, req_ub_2d, req_ub_2d_nobrc, PadMode#none, mask_all_17,
+);
+pub let ascend_edge_nd2nz: CopyEdge ascend_device = (
+    ExecCtx#kernel, ascend_sp_gm, ascend_sp_l1, ExecScope#unit_tile,
+    CopyRel#mode_size_eq, copy_sync_fifo 7 pipe_mte2, req_ub_2d_nobrc, req_ascend_nz, PadMode#zero, mask_all_17,
+);
+pub let ascend_edge_l1_l0a: CopyEdge ascend_device = (
+    ExecCtx#kernel, ascend_sp_l1, ascend_sp_l0a, ExecScope#unit_tile,
+    CopyRel#mode_size_eq, copy_sync_fifo 7 pipe_mte1, req_ascend_nz, req_ascend_zz, PadMode#none, mask_all_17,
+);
+pub let ascend_edge_l1_l0b: CopyEdge ascend_device = (
+    ExecCtx#kernel, ascend_sp_l1, ascend_sp_l0b, ExecScope#unit_tile,
+    CopyRel#mode_size_eq, copy_sync_fifo 7 pipe_mte1, req_ascend_nz, req_ascend_zn, PadMode#none, mask_all_17,
+);
+
+pub let ascend_copy_edges: «8; CopyEdge ascend_device» = (
+    ascend_edge_h2d,
+    ascend_edge_d2h,
+    ascend_edge_gm_ub,
+    ascend_edge_ub_gm,
+    ascend_edge_ub_ub,
+    ascend_edge_nd2nz,
+    ascend_edge_l1_l0a,
+    ascend_edge_l1_l0b,
+);
+
+pub let ascend_ei_h2d:    Idx 8 = 0:(Idx 8);
+pub let ascend_ei_d2h:    Idx 8 = 1:(Idx 8);
+pub let ascend_ei_gm_ub:  Idx 8 = 2:(Idx 8);
+pub let ascend_ei_ub_gm:  Idx 8 = 3:(Idx 8);
+pub let ascend_ei_ub_ub:  Idx 8 = 4:(Idx 8);
+pub let ascend_ei_nd2nz:  Idx 8 = 5:(Idx 8);
+pub let ascend_ei_l1_l0a: Idx 8 = 6:(Idx 8);
+pub let ascend_ei_l1_l0b: Idx 8 = 7:(Idx 8);
+
+pub let ascend_copy_markers: «8; HWState → HWState» = (
+    marker_host_copy,
+    marker_host_copy,
+    marker_gm_load_ub,
+    marker_gm_store,
+    marker_ub_copy,
+    marker_nd2nz,
+    marker_l1_to_l0a,
+    marker_l1_to_l0b,
+);
+
+/// Fused copy edges: `hivm.hir.fixpipe` (`L0C → GM`, `L0C → UB`, `L0C → L1`)
+pub let ascend_fce_fixpipe_gm: FusedCopyEdge ascend_device = (
+    ascend_sp_l0c, ascend_sp_gm, ExecScope#unit_tile, copy_sync_fifo 7 pipe_fix,
+    req_ascend_nz, req_ub_2d_nobrc, 0xFF, std_mma_pairs,
+);
+pub let ascend_fce_fixpipe_ub: FusedCopyEdge ascend_device = (
+    ascend_sp_l0c, ascend_sp_ub, ExecScope#unit_tile, copy_sync_fifo 7 pipe_fix,
+    req_ascend_nz, req_ub_2d_nobrc, 0xFF, std_mma_pairs,
+);
+pub let ascend_fce_fixpipe_l1: FusedCopyEdge ascend_device = (
+    ascend_sp_l0c, ascend_sp_l1, ExecScope#unit_tile, copy_sync_fifo 7 pipe_fix,
+    req_ascend_nz, req_ascend_nz, 0xFF, std_mma_pairs,
+);
+
+pub let ascend_fused_edges: «3; FusedCopyEdge ascend_device» = (
+    ascend_fce_fixpipe_gm,
+    ascend_fce_fixpipe_ub,
+    ascend_fce_fixpipe_l1,
+);
+
+pub let ascend_fei_gm: Idx 3 = 0:(Idx 3);
+pub let ascend_fei_ub: Idx 3 = 1:(Idx 3);
+pub let ascend_fei_l1: Idx 3 = 2:(Idx 3);
+
+/// MMA atoms: `mmadL1` (`L1 nZ × L1 nZ → L0C nZ`) and L0 (`L0A zZ × L0B zN → L0C nZ`)
+pub let ascend_atom_mmad_l1: MmaAtom ascend_device = (
+    ascend_sp_l1, ascend_sp_l1, ascend_sp_l0c, ascend_mma_quads,
+    req_ascend_nz, req_ascend_nz, req_ascend_nz,
+    copy_sync_fifo 7 pipe_m, ExecScope#unit_tile,
+);
+pub let ascend_atom_mmad_l0: MmaAtom ascend_device = (
+    ascend_sp_l0a, ascend_sp_l0b, ascend_sp_l0c, ascend_mma_quads,
+    req_ascend_zz, req_ascend_zn, req_ascend_nz,
+    copy_sync_fifo 7 pipe_m, ExecScope#unit_tile,
+);
+pub let ascend_mma_atoms: «2; MmaAtom ascend_device» = (
+    ascend_atom_mmad_l1,
+    ascend_atom_mmad_l0,
+);
+pub let ascend_ai_mmad_l1: Idx 2 = 0:(Idx 2);
+pub let ascend_ai_mmad_l0: Idx 2 = 1:(Idx 2);
+
+pub let ascend_caps: CapabilityDict ascend_device = (
+    cap_some (CopyCap ascend_device) (
+        8,
+        ascend_copy_edges,
+        λ (ei: Idx 8) (_dt: DType) (_m: DTypeMem (_dt, ce_dtypes ascend_device (ascend_copy_edges#ei)))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: CopyRelSatisfies (ce_rel ascend_device (ascend_copy_edges#ei)) (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (ce_src_req ascend_device (ascend_copy_edges#ei), _dt, _ml_s))
+          (_pd: MemLayoutSatisfies (ce_dst_req ascend_device (ascend_copy_edges#ei), _dt, _ml_d))
+          (st: HWState)
+          (_s: TensorView ascend_device (ce_src_sp ascend_device (ascend_copy_edges#ei)) _dt _ml_s)
+          (_d: TensorViewMut ascend_device (ce_dst_sp ascend_device (ascend_copy_edges#ei)) _dt _ml_d):
+          [HWState, CopyCompletion ascend_device (ce_sync_kind ascend_device (ascend_copy_edges#ei))] =
+            ((ascend_copy_markers#ei) st, copy_pending 0),
+    ),
+    cap_some (FusedCopyCap ascend_device) (
+        3,
+        ascend_fused_edges,
+        λ (ei: Idx 3) (_op: FusedOp) (_di: DType) (_do: DType)
+          (_mp: DTypePairMem (_di, _do, fce_casts ascend_device (ascend_fused_edges#ei)))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: layout.ModeSizeEq (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (fce_src_req ascend_device (ascend_fused_edges#ei), _di, _ml_s))
+          (_pd: MemLayoutSatisfies (fce_dst_req ascend_device (ascend_fused_edges#ei), _do, _ml_d))
+          (st: HWState)
+          (_s: TensorView ascend_device (fce_src_sp ascend_device (ascend_fused_edges#ei)) _di _ml_s)
+          (_d: TensorViewMut ascend_device (fce_dst_sp ascend_device (ascend_fused_edges#ei)) _do _ml_d):
+          [HWState, CopyCompletion ascend_device (fce_sync_kind ascend_device (ascend_fused_edges#ei))] =
+            (marker_fixpipe_gm st, copy_pending 1),
+    ),
+    cap_some (EwUnaryCap ascend_device) (make_hw_unary ascend_device ascend_sp_ub req_ub_2d req_ub_2d_nobrc (tbl21 hivm_vvec_fp_mask) PrecisionMode#strict marker_vunary),
+    cap_some (EwBinaryCap ascend_device) (make_hw_binary ascend_device ascend_sp_ub req_ub_2d req_ub_2d_nobrc (tbl14 hivm_vadd_mask) marker_vadd),
+    cap_some (EwTernaryCap ascend_device) (make_hw_ternary ascend_device ascend_sp_ub req_ub_2d req_ub_2d_nobrc (tbl4 hivm_vvec_fp_mask) marker_vfma),
+    cap_some (EwCmpCap ascend_device) (make_hw_cmp ascend_device ascend_sp_ub DType#bool_ req_ub_2d req_ub_2d_nobrc (tbl6 hivm_vcmp_mask) marker_vcmp),
+    cap_some (EwSelectCap ascend_device) (make_hw_select ascend_device ascend_sp_ub hivm_vsel_cond_mask hivm_vsel_arm_mask req_ub_2d req_ub_2d_nobrc marker_vsel),
+    cap_some (EwCastCap ascend_device) (make_hw_cast ascend_device ascend_sp_ub req_ub_2d req_ub_2d_nobrc std_casts marker_vcast),
+    cap_some (FillArangeCap ascend_device) (make_hw_fill_arange ascend_device ascend_sp_ub req_ub_2d_nobrc hivm_vadd_mask marker_vfill),
+    cap_some (BroadcastCap ascend_device) (make_hw_broadcast ascend_device ascend_sp_ub req_ub_2d req_ub_2d_nobrc hivm_vsel_arm_mask marker_vbrc),
+    cap_some (TransposeCap ascend_device) (make_hw_transpose ascend_device ascend_sp_ub req_ub_2d_nobrc req_ub_2d_nobrc hivm_vsel_arm_mask marker_vtranspose),
+    cap_some (ReduceCap ascend_device) (make_hw_reduce ascend_device ascend_sp_ub req_ub_2d req_ub_1d (tbl9 hivm_vreduce_mask) tt 4096 marker_vreduce),
+    cap_some (ScanCap ascend_device) (make_hw_scan ascend_device ascend_sp_ub req_align32_nobrc req_align32_nobrc (tbl2 hivm_vreduce_mask) marker_vscan),
+    cap_some (PadConcatCap ascend_device) (make_hw_pad_concat ascend_device ascend_sp_ub req_align32_nobrc req_align32_nobrc hivm_vsel_arm_mask marker_vpad_concat),
+    cap_some (InterleaveCap ascend_device) (make_hw_interleave ascend_device ascend_sp_ub req_align32_nobrc req_align32_nobrc hivm_vsel_arm_mask marker_vinterleave),
+    cap_some (GatherScatterCap ascend_device) (make_hw_gather_scatter ascend_device ascend_sp_ub req_align32_nobrc req_align32_nobrc hivm_vsel_arm_mask marker_vgather_scatter),
+    cap_some (SortCap ascend_device) (make_hw_sort ascend_device ascend_sp_ub req_align32_nobrc req_align32_nobrc hivm_vvec_fp_mask marker_vsort),
+    cap_some (MmaCap ascend_device) (
+        2,
+        ascend_mma_atoms,
+        λ (ai: Idx 2) (_ta: DType) (_tb: DType) (_tc: DType) (_td: DType)
+          (_md: MmaDTypeMem ((_ta, _tb, _tc, _td), ma_dtypes ascend_device (ascend_mma_atoms#ai)))
+          (_mlA: MemLayout) (_mlB: MemLayout) (_mlC: MemLayout)
+          (_mc: layout.MmaShapeCompat (_mlA#0₃) (_mlB#0₃) (_mlC#0₃))
+          (_pa: MemLayoutSatisfies (ma_req_a ascend_device (ascend_mma_atoms#ai), _ta, _mlA))
+          (_pb: MemLayoutSatisfies (ma_req_b ascend_device (ascend_mma_atoms#ai), _tb, _mlB))
+          (_pc: MemLayoutSatisfies (ma_req_c ascend_device (ascend_mma_atoms#ai), _tc, _mlC))
+          (_init: Bool) (st: HWState)
+          (_a: TensorView ascend_device (ma_sp_a ascend_device (ascend_mma_atoms#ai)) _ta _mlA)
+          (_b: TensorView ascend_device (ma_sp_b ascend_device (ascend_mma_atoms#ai)) _tb _mlB)
+          (_c: TensorViewMut ascend_device (ma_sp_c ascend_device (ascend_mma_atoms#ai)) _tc _mlC):
+          [HWState, CopyCompletion ascend_device (ma_sync_kind ascend_device (ascend_mma_atoms#ai))] =
+            (marker_mmad_l1 st, copy_pending 2),
+    ),
+    cap_some (PipeSyncCap ascend_device) (make_hw_pipe_sync ascend_device tt ff ff marker_pipe_sync),
+    option.none (WarpCollectiveCap ascend_device), // Ascend AIV is SIMD vector-on-UB, not SIMT warps!
+    cap_some (AtomicCap ascend_device) (make_hw_atomic ascend_device 2 (tbl8 hivm_vvec_int_mask) marker_atomic),
+    cap_some (LaunchCap ascend_device) (make_hw_launch ascend_device 1 1 0 2 marker_launch),
+);
+
+/// Ascend 910B `StagingBundle`:
+/// - `mma_c_to_vec`:    2-hop `(2, tt)` — `marker_fixpipe_ws` → `marker_cross_flag` → `marker_gm_load_ub`
+/// - `mma_c_to_global`: 1-hop `(1, ff)` — `marker_fixpipe_gm`
+pub let ascend_staging: StagingBundle ascend_device ascend_roles = (
+    // global_to_vec (GM -> UB)
+    (
+        (1, ff),
+        stml_nd_2d,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView ascend_device ascend_sp_ub dt (stml_nd_2d (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView ascend_device ascend_sp_gm dt ml_in): [HWState, R] =
+            let st1 = marker_gm_load_ub st;
+            body st1 (hw_stage_view (2, 7, ascend_sp_ub, dt, stml_nd_2d (dt, ml_in)) st1),
+    ),
+    // vec_to_global (UB -> GM)
+    (
+        (1, ff),
+        stml_nd_2d,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut ascend_device ascend_sp_ub dt_in (stml_nd_2d (dt_out, ml_out)) → HWState)
+          (st: HWState) (_dst: TensorViewMut ascend_device ascend_sp_gm dt_out ml_out): HWState =
+            let sml = stml_nd_2d (dt_out, ml_out);
+            let st1 = body st (hw_stage_mut (2, 7, ascend_sp_ub, dt_in, sml) st, layout.mk_injective (sml#0₃));
+            marker_gm_store st1,
+    ),
+    // global_to_mma_a (GM -> L1 nZ)
+    (
+        (1, ff),
+        stml_nz_2d,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView ascend_device ascend_sp_l1 dt (stml_nz_2d (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView ascend_device ascend_sp_gm dt ml_in): [HWState, R] =
+            let st1 = marker_nd2nz st;
+            body st1 (hw_stage_view (2, 7, ascend_sp_l1, dt, stml_nz_2d (dt, ml_in)) st1),
+    ),
+    // global_to_mma_b (GM -> L1 nZ)
+    (
+        (1, ff),
+        stml_nz_2d,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView ascend_device ascend_sp_l1 dt (stml_nz_2d (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView ascend_device ascend_sp_gm dt ml_in): [HWState, R] =
+            let st1 = marker_nd2nz st;
+            body st1 (hw_stage_view (2, 7, ascend_sp_l1, dt, stml_nz_2d (dt, ml_in)) st1),
+    ),
+    // mma_c_to_vec (L0C -> GM_ws -> UB, 2-hop, needs_gm_workspace = tt)
+    (
+        (2, tt),
+        stml_nd_2d,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView ascend_device ascend_sp_ub dt (stml_nd_2d (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView ascend_device ascend_sp_l0c dt ml_in): [HWState, R] =
+            let st1 = marker_fixpipe_ws st;
+            let st2 = marker_cross_flag st1;
+            let st3 = marker_gm_load_ub st2;
+            body st3 (hw_stage_view (2, 7, ascend_sp_ub, dt, stml_nd_2d (dt, ml_in)) st3),
+    ),
+    // mma_c_to_global (L0C -> GM, 1-hop, needs_gm_workspace = ff)
+    (
+        (1, ff),
+        stml_nz_2d,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut ascend_device ascend_sp_l0c dt_in (stml_nz_2d (dt_out, ml_out)) → HWState)
+          (st: HWState) (_dst: TensorViewMut ascend_device ascend_sp_gm dt_out ml_out): HWState =
+            let sml = stml_nz_2d (dt_out, ml_out);
+            let st1 = body st (hw_stage_mut (2, 7, ascend_sp_l0c, dt_in, sml) st, layout.mk_injective (sml#0₃));
+            marker_fixpipe_gm st1,
+    ),
+);
+
+///
+/// ## Profile 4: `cuda_sm90` (Host=0, GMEM=1, SMEM=3, CMEM=4, LMEM=5, RMEM=6; indices 0..5)
+///
+pub let sm90_spaces: «6; MemSpaceDesc» = (
+    (0, 1,   0,      ff, tt), // 0: Host
+    (1, 16,  0,      ff, tt), // 1: GMEM
+    (3, 128, 232448, tt, tt), // 2: SMEM
+    (4, 16,  65536,  tt, tt), // 3: CMEM
+    (5, 16,  0,      ff, tt), // 4: LMEM
+    (6, 1,   262144, tt, ff), // 5: RMEM
+);
+pub let cuda_sm90_device: SpaceDevice = make_hw_sdevice 3 6 sm90_spaces 4;
+
+pub let sm90_sp_host: Idx 6 = 0:(Idx 6);
+pub let sm90_sp_gmem: Idx 6 = 1:(Idx 6);
+pub let sm90_sp_smem: Idx 6 = 2:(Idx 6);
+pub let sm90_sp_cmem: Idx 6 = 3:(Idx 6);
+pub let sm90_sp_lmem: Idx 6 = 4:(Idx 6);
+pub let sm90_sp_rmem: Idx 6 = 5:(Idx 6);
+
+pub let cuda_sm90_roles: RoleSpaces cuda_sm90_device =
+    (sm90_sp_gmem, sm90_sp_rmem, sm90_sp_smem, sm90_sp_smem, sm90_sp_rmem);
+
+pub let sm90_edge_h2d: CopyEdge cuda_sm90_device = (
+    ExecCtx#host, sm90_sp_host, sm90_sp_gmem, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 4, req_dense, req_dense, PadMode#none, mask_all_17,
+);
+pub let sm90_edge_d2h: CopyEdge cuda_sm90_device = (
+    ExecCtx#host, sm90_sp_gmem, sm90_sp_host, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 4, req_dense, req_dense, PadMode#none, mask_all_17,
+);
+pub let sm90_edge_tma_load: CopyEdge cuda_sm90_device = (
+    ExecCtx#kernel, sm90_sp_gmem, sm90_sp_smem, ExecScope#cluster_mcast,
+    CopyRel#mode_size_eq, copy_sync_mbarrier 4, req_cuda_gmem_16b, req_cuda_smem_swizzled, PadMode#zero, mask_all_17,
+);
+pub let sm90_edge_tma_store: CopyEdge cuda_sm90_device = (
+    ExecCtx#kernel, sm90_sp_smem, sm90_sp_gmem, ExecScope#cta1,
+    CopyRel#mode_size_eq, copy_sync_async_group 4, req_cuda_smem_swizzled, req_cuda_gmem_16b, PadMode#none, mask_all_17,
+);
+pub let sm90_edge_cp_async: CopyEdge cuda_sm90_device = (
+    ExecCtx#kernel, sm90_sp_gmem, sm90_sp_smem, ExecScope#warp,
+    CopyRel#same_layout, copy_sync_async_group 4, req_cuda_gmem_16b, req_cuda_smem_swizzled, PadMode#zero, mask_all_17,
+);
+pub let sm90_edge_ldmatrix_trans: CopyEdge cuda_sm90_device = (
+    ExecCtx#kernel, sm90_sp_smem, sm90_sp_rmem, ExecScope#warp,
+    CopyRel#mode_size_eq, copy_sync_sync 4, req_cuda_smem_swizzled, req_any_nobrc, PadMode#none, mask_all_17,
+);
+pub let sm90_edge_stmatrix: CopyEdge cuda_sm90_device = (
+    ExecCtx#kernel, sm90_sp_rmem, sm90_sp_smem, ExecScope#warp,
+    CopyRel#mode_size_eq, copy_sync_sync 4, req_any, req_cuda_smem_swizzled, PadMode#none, mask_all_17,
+);
+
+pub let sm90_copy_edges: «7; CopyEdge cuda_sm90_device» = (
+    sm90_edge_h2d,
+    sm90_edge_d2h,
+    sm90_edge_tma_load,
+    sm90_edge_tma_store,
+    sm90_edge_cp_async,
+    sm90_edge_ldmatrix_trans,
+    sm90_edge_stmatrix,
+);
+
+pub let sm90_ei_h2d:            Idx 7 = 0:(Idx 7);
+pub let sm90_ei_d2h:            Idx 7 = 1:(Idx 7);
+pub let sm90_ei_tma_load:       Idx 7 = 2:(Idx 7);
+pub let sm90_ei_tma_store:      Idx 7 = 3:(Idx 7);
+pub let sm90_ei_cp_async:       Idx 7 = 4:(Idx 7);
+pub let sm90_ei_ldmatrix_trans: Idx 7 = 5:(Idx 7);
+pub let sm90_ei_stmatrix:       Idx 7 = 6:(Idx 7);
+
+pub let sm90_copy_markers: «7; HWState → HWState» = (
+    marker_host_copy,
+    marker_host_copy,
+    marker_tma_load,
+    marker_tma_store,
+    marker_cp_async,
+    marker_ldmatrix_trans,
+    marker_stmatrix,
+);
+
+pub let sm90_fce_tma_reduce: FusedCopyEdge cuda_sm90_device = (
+    sm90_sp_smem, sm90_sp_gmem, ExecScope#cta1, copy_sync_async_group 4,
+    req_cuda_smem_swizzled, req_cuda_gmem_16b, 0xE0, std_mma_pairs,
+);
+pub let sm90_fused_edges: «1; FusedCopyEdge cuda_sm90_device» = sm90_fce_tma_reduce;
+pub let sm90_fei_tma_reduce: Idx 1 = 0:(Idx 1);
+
+pub let sm90_atom_wgmma: MmaAtom cuda_sm90_device = (
+    sm90_sp_smem, sm90_sp_smem, sm90_sp_rmem, cuda_mma_quads,
+    req_wgmma_a, req_wgmma_b, req_any_nobrc,
+    copy_sync_async_group 4, ExecScope#warpgroup,
+);
+pub let sm90_mma_atoms: «1; MmaAtom cuda_sm90_device» = sm90_atom_wgmma;
+pub let sm90_ai_wgmma: Idx 1 = 0:(Idx 1);
+
+pub let cuda_sm90_caps: CapabilityDict cuda_sm90_device = (
+    cap_some (CopyCap cuda_sm90_device) (
+        7,
+        sm90_copy_edges,
+        λ (ei: Idx 7) (_dt: DType) (_m: DTypeMem (_dt, ce_dtypes cuda_sm90_device (sm90_copy_edges#ei)))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: CopyRelSatisfies (ce_rel cuda_sm90_device (sm90_copy_edges#ei)) (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (ce_src_req cuda_sm90_device (sm90_copy_edges#ei), _dt, _ml_s))
+          (_pd: MemLayoutSatisfies (ce_dst_req cuda_sm90_device (sm90_copy_edges#ei), _dt, _ml_d))
+          (st: HWState)
+          (_s: TensorView cuda_sm90_device (ce_src_sp cuda_sm90_device (sm90_copy_edges#ei)) _dt _ml_s)
+          (_d: TensorViewMut cuda_sm90_device (ce_dst_sp cuda_sm90_device (sm90_copy_edges#ei)) _dt _ml_d):
+          [HWState, CopyCompletion cuda_sm90_device (ce_sync_kind cuda_sm90_device (sm90_copy_edges#ei))] =
+            ((sm90_copy_markers#ei) st, copy_pending 0),
+    ),
+    cap_some (FusedCopyCap cuda_sm90_device) (
+        1,
+        sm90_fused_edges,
+        λ (_ei: Idx 1) (_op: FusedOp) (_di: DType) (_do: DType)
+          (_mp: DTypePairMem (_di, _do, std_mma_pairs))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: layout.ModeSizeEq (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (req_cuda_smem_swizzled, _di, _ml_s))
+          (_pd: MemLayoutSatisfies (req_cuda_gmem_16b, _do, _ml_d))
+          (st: HWState)
+          (_s: TensorView cuda_sm90_device sm90_sp_smem _di _ml_s)
+          (_d: TensorViewMut cuda_sm90_device sm90_sp_gmem _do _ml_d):
+          [HWState, CopyCompletion cuda_sm90_device (copy_sync_async_group 4)] =
+            (marker_tma_reduce_store st, copy_pending 1),
+    ),
+    cap_some (EwUnaryCap cuda_sm90_device) (make_hw_unary cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc (tbl21 mask_num_cuda) PrecisionMode#approx marker_vunary),
+    cap_some (EwBinaryCap cuda_sm90_device) (make_hw_binary cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc (tbl14 mask_num_cuda) marker_vadd),
+    cap_some (EwTernaryCap cuda_sm90_device) (make_hw_ternary cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc (tbl4 mask_fp_ai) marker_vfma),
+    cap_some (EwCmpCap cuda_sm90_device) (make_hw_cmp cuda_sm90_device sm90_sp_rmem DType#bool_ req_any req_any_nobrc (tbl6 mask_num_cuda) marker_vcmp),
+    cap_some (EwSelectCap cuda_sm90_device) (make_hw_select cuda_sm90_device sm90_sp_rmem 0x00001 mask_all_17 req_any req_any_nobrc marker_vsel),
+    cap_some (EwCastCap cuda_sm90_device) (make_hw_cast cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc std_casts marker_vcast),
+    cap_some (FillArangeCap cuda_sm90_device) (make_hw_fill_arange cuda_sm90_device sm90_sp_rmem req_any_nobrc mask_all_17 marker_vfill),
+    cap_some (BroadcastCap cuda_sm90_device) (make_hw_broadcast cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc mask_all_17 marker_vbrc),
+    cap_some (TransposeCap cuda_sm90_device) (make_hw_transpose cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc mask_all_17 marker_vtranspose),
+    cap_some (ReduceCap cuda_sm90_device) (make_hw_reduce cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc (tbl9 mask_num_cuda) tt 0 marker_vreduce),
+    cap_some (ScanCap cuda_sm90_device) (make_hw_scan cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc (tbl2 mask_num_cuda) marker_vscan),
+    cap_some (PadConcatCap cuda_sm90_device) (make_hw_pad_concat cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc mask_all_17 marker_vpad_concat),
+    cap_some (InterleaveCap cuda_sm90_device) (make_hw_interleave cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc mask_all_17 marker_vinterleave),
+    cap_some (GatherScatterCap cuda_sm90_device) (make_hw_gather_scatter cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc mask_all_17 marker_vgather_scatter),
+    cap_some (SortCap cuda_sm90_device) (make_hw_sort cuda_sm90_device sm90_sp_rmem req_any req_any_nobrc mask_num_cuda marker_vsort),
+    cap_some (MmaCap cuda_sm90_device) (
+        1,
+        sm90_mma_atoms,
+        λ (_ai: Idx 1) (_ta: DType) (_tb: DType) (_tc: DType) (_td: DType)
+          (_md: MmaDTypeMem ((_ta, _tb, _tc, _td), cuda_mma_quads))
+          (_mlA: MemLayout) (_mlB: MemLayout) (_mlC: MemLayout)
+          (_mc: layout.MmaShapeCompat (_mlA#0₃) (_mlB#0₃) (_mlC#0₃))
+          (_pa: MemLayoutSatisfies (req_wgmma_a, _ta, _mlA))
+          (_pb: MemLayoutSatisfies (req_wgmma_b, _tb, _mlB))
+          (_pc: MemLayoutSatisfies (req_any_nobrc, _tc, _mlC))
+          (_init: Bool) (st: HWState)
+          (_a: TensorView cuda_sm90_device sm90_sp_smem _ta _mlA)
+          (_b: TensorView cuda_sm90_device sm90_sp_smem _tb _mlB)
+          (_c: TensorViewMut cuda_sm90_device sm90_sp_rmem _tc _mlC):
+          [HWState, CopyCompletion cuda_sm90_device (copy_sync_async_group 4)] =
+            (marker_wgmma st, copy_pending 2),
+    ),
+    cap_some (PipeSyncCap cuda_sm90_device) (make_hw_pipe_sync cuda_sm90_device ff tt tt marker_pipe_sync),
+    cap_some (WarpCollectiveCap cuda_sm90_device) (make_hw_warp_coll cuda_sm90_device 32 mask_num_cuda marker_warp_shfl),
+    cap_some (AtomicCap cuda_sm90_device) (make_hw_atomic cuda_sm90_device 6 (tbl8 mask_num_cuda) marker_atomic),
+    cap_some (LaunchCap cuda_sm90_device) (make_hw_launch cuda_sm90_device 1024 16 232448 0 marker_launch),
+);
+
+/// CUDA SM90 `StagingBundle`:
+/// - `mma_c_to_vec`: 0-hop `(0, ff)` definitional no-op (`RMEM == RMEM`)!
+pub let cuda_sm90_staging: StagingBundle cuda_sm90_device cuda_sm90_roles = (
+    // global_to_vec (GMEM -> RMEM)
+    (
+        (1, ff),
+        stml_id,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cuda_sm90_device sm90_sp_rmem dt (stml_id (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView cuda_sm90_device sm90_sp_gmem dt ml_in): [HWState, R] =
+            let st1 = marker_tma_load st;
+            body st1 (hw_stage_view (3, 6, sm90_sp_rmem, dt, stml_id (dt, ml_in)) st1),
+    ),
+    // vec_to_global (RMEM -> GMEM)
+    (
+        (1, ff),
+        stml_id,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut cuda_sm90_device sm90_sp_rmem dt_in (stml_id (dt_out, ml_out)) → HWState)
+          (st: HWState) (_dst: TensorViewMut cuda_sm90_device sm90_sp_gmem dt_out ml_out): HWState =
+            let st1 = body st (hw_stage_mut (3, 6, sm90_sp_rmem, dt_in, stml_id (dt_out, ml_out)) st, layout.mk_injective ((stml_id (dt_out, ml_out))#0₃));
+            marker_tma_store st1,
+    ),
+    // global_to_mma_a (GMEM -> SMEM WGMMA descriptor-legal)
+    (
+        (1, ff),
+        stml_wgmma_a,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cuda_sm90_device sm90_sp_smem dt (stml_wgmma_a (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView cuda_sm90_device sm90_sp_gmem dt ml_in): [HWState, R] =
+            let st1 = marker_tma_load st;
+            body st1 (hw_stage_view (3, 6, sm90_sp_smem, dt, stml_wgmma_a (dt, ml_in)) st1),
+    ),
+    // global_to_mma_b (GMEM -> SMEM WGMMA descriptor-legal)
+    (
+        (1, ff),
+        stml_wgmma_b,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cuda_sm90_device sm90_sp_smem dt (stml_wgmma_b (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView cuda_sm90_device sm90_sp_gmem dt ml_in): [HWState, R] =
+            let st1 = marker_tma_load st;
+            body st1 (hw_stage_view (3, 6, sm90_sp_smem, dt, stml_wgmma_b (dt, ml_in)) st1),
+    ),
+    // mma_c_to_vec (RMEM == RMEM, 0-hop definitional no-op!)
+    make_noop_stage_in cuda_sm90_device sm90_sp_rmem,
+    // mma_c_to_global (RMEM -> GMEM, 1-hop)
+    (
+        (1, ff),
+        stml_id,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut cuda_sm90_device sm90_sp_rmem dt_in (stml_id (dt_out, ml_out)) → HWState)
+          (st: HWState) (_dst: TensorViewMut cuda_sm90_device sm90_sp_gmem dt_out ml_out): HWState =
+            let st1 = body st (hw_stage_mut (3, 6, sm90_sp_rmem, dt_in, stml_id (dt_out, ml_out)) st, layout.mk_injective ((stml_id (dt_out, ml_out))#0₃));
+            marker_tma_store st1,
+    ),
+);
+
+///
+/// ## Profile 5: `cuda_sm100` (adds `TMEM(7)` at index `6`, `tcgen05.{ld,st,cp}`, `tcgen05.mma` B128)
+///
+pub let sm100_spaces: «7; MemSpaceDesc» = (
+    (0, 1,   0,      ff, tt), // 0: Host
+    (1, 16,  0,      ff, tt), // 1: GMEM
+    (3, 128, 232448, tt, tt), // 2: SMEM
+    (4, 16,  65536,  tt, tt), // 3: CMEM
+    (5, 16,  0,      ff, tt), // 4: LMEM
+    (6, 1,   262144, tt, ff), // 5: RMEM
+    (7, 4,   262144, tt, ff), // 6: TMEM
+);
+pub let cuda_sm100_device: SpaceDevice = make_hw_sdevice 4 7 sm100_spaces 5;
+
+pub let sm100_sp_host: Idx 7 = 0:(Idx 7);
+pub let sm100_sp_gmem: Idx 7 = 1:(Idx 7);
+pub let sm100_sp_smem: Idx 7 = 2:(Idx 7);
+pub let sm100_sp_cmem: Idx 7 = 3:(Idx 7);
+pub let sm100_sp_lmem: Idx 7 = 4:(Idx 7);
+pub let sm100_sp_rmem: Idx 7 = 5:(Idx 7);
+pub let sm100_sp_tmem: Idx 7 = 6:(Idx 7);
+
+pub let cuda_sm100_roles: RoleSpaces cuda_sm100_device =
+    (sm100_sp_gmem, sm100_sp_rmem, sm100_sp_smem, sm100_sp_smem, sm100_sp_tmem);
+
+pub let sm100_edge_h2d: CopyEdge cuda_sm100_device = (
+    ExecCtx#host, sm100_sp_host, sm100_sp_gmem, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 5, req_dense, req_dense, PadMode#none, mask_all_17,
+);
+pub let sm100_edge_d2h: CopyEdge cuda_sm100_device = (
+    ExecCtx#host, sm100_sp_gmem, sm100_sp_host, ExecScope#host_thread,
+    CopyRel#same_layout, copy_sync_sync 5, req_dense, req_dense, PadMode#none, mask_all_17,
+);
+pub let sm100_edge_tma_load: CopyEdge cuda_sm100_device = (
+    ExecCtx#kernel, sm100_sp_gmem, sm100_sp_smem, ExecScope#cluster_mcast,
+    CopyRel#mode_size_eq, copy_sync_mbarrier 5, req_cuda_gmem_16b, req_cuda_smem_swizzled, PadMode#zero, mask_all_17,
+);
+pub let sm100_edge_tcgen05_ld: CopyEdge cuda_sm100_device = (
+    ExecCtx#kernel, sm100_sp_tmem, sm100_sp_rmem, ExecScope#warp,
+    CopyRel#mode_size_eq, copy_sync_sync 5, req_tmem_acc, req_any_nobrc, PadMode#none, mask_all_17,
+);
+pub let sm100_edge_tcgen05_st: CopyEdge cuda_sm100_device = (
+    ExecCtx#kernel, sm100_sp_rmem, sm100_sp_tmem, ExecScope#warp,
+    CopyRel#mode_size_eq, copy_sync_sync 5, req_any, req_tmem_acc, PadMode#none, mask_all_17,
+);
+pub let sm100_edge_tcgen05_cp: CopyEdge cuda_sm100_device = (
+    ExecCtx#kernel, sm100_sp_smem, sm100_sp_tmem, ExecScope#cta1,
+    CopyRel#mode_size_eq, copy_sync_mbarrier 5, req_cuda_smem_swizzled, req_tmem_acc, PadMode#none, mask_all_17,
+);
+
+pub let sm100_copy_edges: «6; CopyEdge cuda_sm100_device» = (
+    sm100_edge_h2d,
+    sm100_edge_d2h,
+    sm100_edge_tma_load,
+    sm100_edge_tcgen05_ld,
+    sm100_edge_tcgen05_st,
+    sm100_edge_tcgen05_cp,
+);
+
+pub let sm100_ei_h2d:        Idx 6 = 0:(Idx 6);
+pub let sm100_ei_d2h:        Idx 6 = 1:(Idx 6);
+pub let sm100_ei_tma_load:   Idx 6 = 2:(Idx 6);
+pub let sm100_ei_tcgen05_ld: Idx 6 = 3:(Idx 6);
+pub let sm100_ei_tcgen05_st: Idx 6 = 4:(Idx 6);
+pub let sm100_ei_tcgen05_cp: Idx 6 = 5:(Idx 6);
+
+pub let sm100_copy_markers: «6; HWState → HWState» = (
+    marker_host_copy,
+    marker_host_copy,
+    marker_tma_load,
+    marker_tcgen05_ld,
+    marker_tcgen05_st,
+    marker_tcgen05_cp,
+);
+
+pub let sm100_fce_tma_reduce: FusedCopyEdge cuda_sm100_device = (
+    sm100_sp_smem, sm100_sp_gmem, ExecScope#cta1, copy_sync_async_group 5,
+    req_cuda_smem_swizzled, req_cuda_gmem_16b, 0xE0, std_mma_pairs,
+);
+pub let sm100_fused_edges: «1; FusedCopyEdge cuda_sm100_device» = sm100_fce_tma_reduce;
+
+/// SM100 `tcgen05.mma`: mandatory B128 swizzle (`0b1000`), TMEM accumulator.
+pub let sm100_atom_tcgen05: MmaAtom cuda_sm100_device = (
+    sm100_sp_smem, sm100_sp_smem, sm100_sp_tmem, cuda_mma_quads,
+    req_tcgen05_a, req_tcgen05_b, req_tmem_acc,
+    copy_sync_mbarrier 5, ExecScope#cta1,
+);
+pub let sm100_mma_atoms: «1; MmaAtom cuda_sm100_device» = sm100_atom_tcgen05;
+pub let sm100_ai_tcgen05: Idx 1 = 0:(Idx 1);
+
+pub let cuda_sm100_caps: CapabilityDict cuda_sm100_device = (
+    cap_some (CopyCap cuda_sm100_device) (
+        6,
+        sm100_copy_edges,
+        λ (ei: Idx 6) (_dt: DType) (_m: DTypeMem (_dt, ce_dtypes cuda_sm100_device (sm100_copy_edges#ei)))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: CopyRelSatisfies (ce_rel cuda_sm100_device (sm100_copy_edges#ei)) (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (ce_src_req cuda_sm100_device (sm100_copy_edges#ei), _dt, _ml_s))
+          (_pd: MemLayoutSatisfies (ce_dst_req cuda_sm100_device (sm100_copy_edges#ei), _dt, _ml_d))
+          (st: HWState)
+          (_s: TensorView cuda_sm100_device (ce_src_sp cuda_sm100_device (sm100_copy_edges#ei)) _dt _ml_s)
+          (_d: TensorViewMut cuda_sm100_device (ce_dst_sp cuda_sm100_device (sm100_copy_edges#ei)) _dt _ml_d):
+          [HWState, CopyCompletion cuda_sm100_device (ce_sync_kind cuda_sm100_device (sm100_copy_edges#ei))] =
+            ((sm100_copy_markers#ei) st, copy_pending 0),
+    ),
+    cap_some (FusedCopyCap cuda_sm100_device) (
+        1,
+        sm100_fused_edges,
+        λ (_ei: Idx 1) (_op: FusedOp) (_di: DType) (_do: DType)
+          (_mp: DTypePairMem (_di, _do, std_mma_pairs))
+          (_ml_s: MemLayout) (_ml_d: MemLayout)
+          (_pr: layout.ModeSizeEq (_ml_s#0₃) (_ml_d#0₃))
+          (_ps: MemLayoutSatisfies (req_cuda_smem_swizzled, _di, _ml_s))
+          (_pd: MemLayoutSatisfies (req_cuda_gmem_16b, _do, _ml_d))
+          (st: HWState)
+          (_s: TensorView cuda_sm100_device sm100_sp_smem _di _ml_s)
+          (_d: TensorViewMut cuda_sm100_device sm100_sp_gmem _do _ml_d):
+          [HWState, CopyCompletion cuda_sm100_device (copy_sync_async_group 5)] =
+            (marker_tma_reduce_store st, copy_pending 1),
+    ),
+    cap_some (EwUnaryCap cuda_sm100_device) (make_hw_unary cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc (tbl21 mask_num_cuda) PrecisionMode#approx marker_vunary),
+    cap_some (EwBinaryCap cuda_sm100_device) (make_hw_binary cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc (tbl14 mask_num_cuda) marker_vadd),
+    cap_some (EwTernaryCap cuda_sm100_device) (make_hw_ternary cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc (tbl4 mask_fp_ai) marker_vfma),
+    cap_some (EwCmpCap cuda_sm100_device) (make_hw_cmp cuda_sm100_device sm100_sp_rmem DType#bool_ req_any req_any_nobrc (tbl6 mask_num_cuda) marker_vcmp),
+    cap_some (EwSelectCap cuda_sm100_device) (make_hw_select cuda_sm100_device sm100_sp_rmem 0x00001 mask_all_17 req_any req_any_nobrc marker_vsel),
+    cap_some (EwCastCap cuda_sm100_device) (make_hw_cast cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc std_casts marker_vcast),
+    cap_some (FillArangeCap cuda_sm100_device) (make_hw_fill_arange cuda_sm100_device sm100_sp_rmem req_any_nobrc mask_all_17 marker_vfill),
+    cap_some (BroadcastCap cuda_sm100_device) (make_hw_broadcast cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc mask_all_17 marker_vbrc),
+    cap_some (TransposeCap cuda_sm100_device) (make_hw_transpose cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc mask_all_17 marker_vtranspose),
+    cap_some (ReduceCap cuda_sm100_device) (make_hw_reduce cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc (tbl9 mask_num_cuda) tt 0 marker_vreduce),
+    cap_some (ScanCap cuda_sm100_device) (make_hw_scan cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc (tbl2 mask_num_cuda) marker_vscan),
+    cap_some (PadConcatCap cuda_sm100_device) (make_hw_pad_concat cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc mask_all_17 marker_vpad_concat),
+    cap_some (InterleaveCap cuda_sm100_device) (make_hw_interleave cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc mask_all_17 marker_vinterleave),
+    cap_some (GatherScatterCap cuda_sm100_device) (make_hw_gather_scatter cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc mask_all_17 marker_vgather_scatter),
+    cap_some (SortCap cuda_sm100_device) (make_hw_sort cuda_sm100_device sm100_sp_rmem req_any req_any_nobrc mask_num_cuda marker_vsort),
+    cap_some (MmaCap cuda_sm100_device) (
+        1,
+        sm100_mma_atoms,
+        λ (_ai: Idx 1) (_ta: DType) (_tb: DType) (_tc: DType) (_td: DType)
+          (_md: MmaDTypeMem ((_ta, _tb, _tc, _td), cuda_mma_quads))
+          (_mlA: MemLayout) (_mlB: MemLayout) (_mlC: MemLayout)
+          (_mc: layout.MmaShapeCompat (_mlA#0₃) (_mlB#0₃) (_mlC#0₃))
+          (_pa: MemLayoutSatisfies (req_tcgen05_a, _ta, _mlA))
+          (_pb: MemLayoutSatisfies (req_tcgen05_b, _tb, _mlB))
+          (_pc: MemLayoutSatisfies (req_tmem_acc, _tc, _mlC))
+          (_init: Bool) (st: HWState)
+          (_a: TensorView cuda_sm100_device sm100_sp_smem _ta _mlA)
+          (_b: TensorView cuda_sm100_device sm100_sp_smem _tb _mlB)
+          (_c: TensorViewMut cuda_sm100_device sm100_sp_tmem _tc _mlC):
+          [HWState, CopyCompletion cuda_sm100_device (copy_sync_mbarrier 5)] =
+            (marker_tcgen05_mma st, copy_pending 2),
+    ),
+    cap_some (PipeSyncCap cuda_sm100_device) (make_hw_pipe_sync cuda_sm100_device ff tt tt marker_pipe_sync),
+    cap_some (WarpCollectiveCap cuda_sm100_device) (make_hw_warp_coll cuda_sm100_device 32 mask_num_cuda marker_warp_shfl),
+    cap_some (AtomicCap cuda_sm100_device) (make_hw_atomic cuda_sm100_device 6 (tbl8 mask_num_cuda) marker_atomic),
+    cap_some (LaunchCap cuda_sm100_device) (make_hw_launch cuda_sm100_device 1024 16 232448 0 marker_launch),
+);
+
+/// CUDA SM100 `StagingBundle`:
+/// - `mma_c_to_vec`: 1-hop `(1, ff)` — `marker_tcgen05_ld` (`TMEM → RMEM`)
+pub let cuda_sm100_staging: StagingBundle cuda_sm100_device cuda_sm100_roles = (
+    // global_to_vec (GMEM -> RMEM)
+    (
+        (1, ff),
+        stml_id,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cuda_sm100_device sm100_sp_rmem dt (stml_id (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView cuda_sm100_device sm100_sp_gmem dt ml_in): [HWState, R] =
+            let st1 = marker_tma_load st;
+            body st1 (hw_stage_view (4, 7, sm100_sp_rmem, dt, stml_id (dt, ml_in)) st1),
+    ),
+    // vec_to_global (RMEM -> GMEM)
+    (
+        (1, ff),
+        stml_id,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut cuda_sm100_device sm100_sp_rmem dt_in (stml_id (dt_out, ml_out)) → HWState)
+          (st: HWState) (_dst: TensorViewMut cuda_sm100_device sm100_sp_gmem dt_out ml_out): HWState =
+            let st1 = body st (hw_stage_mut (4, 7, sm100_sp_rmem, dt_in, stml_id (dt_out, ml_out)) st, layout.mk_injective ((stml_id (dt_out, ml_out))#0₃));
+            marker_tma_store st1,
+    ),
+    // global_to_mma_a (GMEM -> SMEM tcgen05 B128 swizzled)
+    (
+        (1, ff),
+        stml_wgmma_a,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cuda_sm100_device sm100_sp_smem dt (stml_wgmma_a (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView cuda_sm100_device sm100_sp_gmem dt ml_in): [HWState, R] =
+            let st1 = marker_tma_load st;
+            body st1 (hw_stage_view (4, 7, sm100_sp_smem, dt, stml_wgmma_a (dt, ml_in)) st1),
+    ),
+    // global_to_mma_b (GMEM -> SMEM tcgen05 B128 swizzled)
+    (
+        (1, ff),
+        stml_wgmma_b,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cuda_sm100_device sm100_sp_smem dt (stml_wgmma_b (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView cuda_sm100_device sm100_sp_gmem dt ml_in): [HWState, R] =
+            let st1 = marker_tma_load st;
+            body st1 (hw_stage_view (4, 7, sm100_sp_smem, dt, stml_wgmma_b (dt, ml_in)) st1),
+    ),
+    // mma_c_to_vec (TMEM -> RMEM, 1-hop `tcgen05.ld`, needs_gm_workspace = ff)
+    (
+        (1, ff),
+        stml_id,
+        λ {R: *} (dt: DType) (ml_in: MemLayout)
+          (body: HWState → TensorView cuda_sm100_device sm100_sp_rmem dt (stml_id (dt, ml_in)) → [HWState, R])
+          (st: HWState) (_src: TensorView cuda_sm100_device sm100_sp_tmem dt ml_in): [HWState, R] =
+            let st1 = marker_tcgen05_ld st;
+            body st1 (hw_stage_view (4, 7, sm100_sp_rmem, dt, stml_id (dt, ml_in)) st1),
+    ),
+    // mma_c_to_global (TMEM -> GMEM via tcgen05.ld + TMA store, 1-hop)
+    (
+        (1, ff),
+        stml_id,
+        λ (dt_in: DType) (dt_out: DType) (ml_out: MemLayout)
+          (body: HWState → TensorViewMut cuda_sm100_device sm100_sp_tmem dt_in (stml_id (dt_out, ml_out)) → HWState)
+          (st: HWState) (_dst: TensorViewMut cuda_sm100_device sm100_sp_gmem dt_out ml_out): HWState =
+            let st1 = body st (hw_stage_mut (4, 7, sm100_sp_tmem, dt_in, stml_id (dt_out, ml_out)) st, layout.mk_injective ((stml_id (dt_out, ml_out))#0₃));
+            marker_tma_store (marker_tcgen05_ld st1),
+    ),
+);
+
+///
+/// ## Reference `PeerCopyCap` Instances (NVLink P2P & Host-Staged Cross-Device)
+///
+pub let peer_sm90_to_sm100: PeerCopyCap cuda_sm90_device cuda_sm100_device = (
+    sm90_sp_gmem, sm100_sp_gmem, CopyRel#same_layout, req_dense, req_dense, mask_all_17,
+    λ (_dt: DType) (_m: DTypeMem (_dt, mask_all_17))
+      (_ml_s: MemLayout) (_ml_d: MemLayout)
+      (_pr: CopyRelSatisfies CopyRel#same_layout (_ml_s#0₃) (_ml_d#0₃))
+      (_ps: MemLayoutSatisfies (req_dense, _dt, _ml_s))
+      (_pd: MemLayoutSatisfies (req_dense, _dt, _ml_d))
+      (st_s: HWState) (st_d: HWState)
+      (_s: TensorView cuda_sm90_device sm90_sp_gmem _dt _ml_s)
+      (_d: TensorViewMut cuda_sm100_device sm100_sp_gmem _dt _ml_d): [HWState, HWState] =
+        (st_s, marker_peer_copy st_d),
+);
+
+pub let peer_ascend_to_cuda: PeerCopyCap ascend_device cuda_sm90_device = (
+    ascend_sp_gm, sm90_sp_gmem, CopyRel#same_layout, req_dense, req_dense, mask_all_17,
+    λ (_dt: DType) (_m: DTypeMem (_dt, mask_all_17))
+      (_ml_s: MemLayout) (_ml_d: MemLayout)
+      (_pr: CopyRelSatisfies CopyRel#same_layout (_ml_s#0₃) (_ml_d#0₃))
+      (_ps: MemLayoutSatisfies (req_dense, _dt, _ml_s))
+      (_pd: MemLayoutSatisfies (req_dense, _dt, _ml_d))
+      (st_s: HWState) (st_d: HWState)
+      (_s: TensorView ascend_device ascend_sp_gm _dt _ml_s)
+      (_d: TensorViewMut cuda_sm90_device sm90_sp_gmem _dt _ml_d): [HWState, HWState] =
+        (marker_host_copy st_s, marker_peer_copy st_d),
+);

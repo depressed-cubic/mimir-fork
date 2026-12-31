@@ -1,0 +1,28 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects invoking `ew_binary` on GM instead of UB on Ascend 910B.
+plugin device;
+plugin layout;
+
+lam bad_ew_on_gm (st: device.HWState)
+    (a: device.TensorView device.ascend_device device.ascend_sp_gm device.DType#f32
+            (layout.layout_nd (16, 16), device.no_swizzle, 0))
+    (b: device.TensorView device.ascend_device device.ascend_sp_gm device.DType#f32
+            (layout.layout_nd (16, 16), device.no_swizzle, 0))
+    (d: device.TensorViewMut device.ascend_device device.ascend_sp_gm device.DType#f32
+            (layout.layout_nd (16, 16), device.no_swizzle, 0)):
+    device.HWState =
+    let add = device.require_cap (device.cap_ew_binary device.ascend_device device.ascend_caps);
+    let ml  = (layout.layout_nd (16, 16), device.no_swizzle, 0);
+    device.ew_binary_run device.ascend_device add
+        device.bop_add device.DType#f32
+        (device.mk_op_dtype_mem (device.bop_add, device.DType#f32, device.ew_binary_table device.ascend_device add))
+        ml ml ml
+        (layout.mk_shape_eq (ml#0₃) (ml#0₃))
+        (layout.mk_shape_eq (ml#0₃) (ml#0₃))
+        (device.mk_mem_layout_satisfies (device.ew_binary_in_req device.ascend_device add, device.DType#f32, ml))
+        (device.mk_mem_layout_satisfies (device.ew_binary_in_req device.ascend_device add, device.DType#f32, ml))
+        (device.mk_mem_layout_satisfies (device.ew_binary_out_req device.ascend_device add, device.DType#f32, ml))
+        st a b d;
+
+// CHECK: error:

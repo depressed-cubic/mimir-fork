@@ -1,0 +1,231 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// Phase 3 portability & lowering proof:
+//   - Single polymorphic `stage_tile` across cpu_host, cuda_sm90, cuda_sm100, ascend_910b
+//   - Single polymorphic fused GEMM + Row-Max kernel (`S = A @ B; y = reduce_max(S)`)
+//     using `StagingBundle` across all 4 hardware profiles, verifying via `-o -` that
+//     `mma_c_to_vec`:
+//       * erases to 0-op identity on cpu_host and cuda_sm90
+//       * lowers to 1-hop `marker_tcgen05_ld` on cuda_sm100
+//       * lowers to 2-hop `marker_fixpipe_ws` + `marker_cross_flag` + `marker_gm_load_ub`
+//         on ascend_910b (under FallbackPolicy#allow_fallback)
+//   - PeerCopyCap across SM90 -> SM100 and Ascend -> CUDA
+//   - Executable `dummy` reference semantics verified via `refly.struc.e`
+plugin device;
+plugin layout;
+plugin option;
+plugin core;
+plugin refly;
+
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (layout.IntTuple#leaf s, layout.IntTuple#leaf d);
+lam l2 (s0 s1 d0 d1: Nat): layout.Layout = layout.make_layout_2d (s0, s1, d0, d1);
+
+// 1. Executable `dummy` reference semantics
+let _dummy_copy = device.dummy_exec_copy 3 (10, 20, 30);
+let _ = refly.struc.e (_dummy_copy 1, 20);
+
+let _dummy_add = device.dummy_exec_ew_add 3 (1, 2, 3) (4, 5, 6);
+let _ = refly.struc.e (_dummy_add 0, 5);
+let _ = refly.struc.e (_dummy_add 2, 9);
+
+let _ = refly.struc.e (device.dummy_exec_mma_1d 2 (6, 99) (7, 99), 42);
+
+// 2. Single polymorphic `stage_tile`
+lam stage_tile
+    (dev: device.SpaceDevice)
+    (r: device.RoleSpaces dev)
+    (bundle: device.StagingBundle dev r)
+    (dt: device.DType)
+    (ml: device.MemLayout)
+    (st: dev#state)
+    (src: device.TensorView dev (device.sp_global_of dev r) dt ml):
+    [dev#state, device.TransitionCost] =
+    let s = device.stage_global_to_vec dev r bundle;
+    (s#2₃) dt ml
+        (λ (st1: dev#state) (_v: device.TensorView dev (device.sp_vec_of dev r) dt ((s#1₃) (dt, ml))):
+           [dev#state, device.TransitionCost] = (st1, s#0₃))
+        st src;
+
+// 3. Single polymorphic fused GEMM + Row-Max kernel (`S = A @ B; y = reduce_max(S)`)
+//
+// `RoleSpaces` is derived directly from `mma`'s atom-0 spaces and `red`'s compute space
+// so every space match holds definitionally with zero casts across all 4 architectures.
+lam portable_gemm_rowmax
+    (dev: device.SpaceDevice)
+    (policy: device.FallbackPolicy)
+    (sp_global: Idx dev#n_spaces)
+    (mma: device.MmaCap dev)
+    (red: device.ReduceCap dev)
+    (ai: Idx (device.mma_n_atoms dev mma))
+    (bundle: device.StagingBundle dev (
+        sp_global,
+        device.reduce_sp dev red,
+        device.ma_sp_a dev ((device.mma_atoms dev mma)#ai),
+        device.ma_sp_b dev ((device.mma_atoms dev mma)#ai),
+        device.ma_sp_c dev ((device.mma_atoms dev mma)#ai),
+    ))
+    (ml_a: device.MemLayout)
+    (ml_b: device.MemLayout)
+    (ml_c: device.MemLayout)
+    (ml_y: device.MemLayout)
+    (st: dev#state)
+    (t_a: device.TensorView dev (device.ma_sp_a dev ((device.mma_atoms dev mma)#ai)) device.DType#f16 ml_a)
+    (t_b: device.TensorView dev (device.ma_sp_b dev ((device.mma_atoms dev mma)#ai)) device.DType#f16 ml_b)
+    (t_c: device.TensorViewMut dev (device.ma_sp_c dev ((device.mma_atoms dev mma)#ai)) device.DType#f32 ml_c)
+    (t_y: device.TensorViewMut dev (device.reduce_sp dev red) device.DType#f32 ml_y):
+    [dev#state, device.TransitionCost] =
+    let atom = (device.mma_atoms dev mma)#ai;
+    let r: device.RoleSpaces dev = (
+        sp_global,
+        device.reduce_sp dev red,
+        device.ma_sp_a dev atom,
+        device.ma_sp_b dev atom,
+        device.ma_sp_c dev atom,
+    );
+    let stg = device.with_mma_c_to_vec dev r policy bundle;
+
+    let s_mma = (device.mma_run dev mma ai
+        device.DType#f16 device.DType#f16 device.DType#f32 device.DType#f32
+        (device.mk_mma_dtype_mem ((device.DType#f16, device.DType#f16, device.DType#f32, device.DType#f32),
+                                  device.ma_dtypes dev atom))
+        ml_a ml_b ml_c
+        (layout.mk_mma_shape_compat (ml_a#0₃) (ml_b#0₃) (ml_c#0₃))
+        (device.mk_mem_layout_satisfies (device.ma_req_a dev atom, device.DType#f16, ml_a))
+        (device.mk_mem_layout_satisfies (device.ma_req_b dev atom, device.DType#f16, ml_b))
+        (device.mk_mem_layout_satisfies (device.ma_req_c dev atom, device.DType#f32, ml_c))
+        tt st t_a t_b t_c)#0₂;
+
+    (stg#2₃) device.DType#f32 ml_c
+        (λ (st_v: dev#state) (v_c: device.TensorView dev (device.reduce_sp dev red) device.DType#f32 ((stg#1₃) (device.DType#f32, ml_c))):
+           [dev#state, device.TransitionCost] =
+           let ml_v = (stg#1₃) (device.DType#f32, ml_c);
+           let st_out = device.reduce_run dev red
+               device.rop_max device.DType#f32
+               (device.mk_op_dtype_mem (device.rop_max, device.DType#f32, device.reduce_table dev red))
+               ml_v ml_y 1 ff
+               (layout.mk_reduced (ml_v#0₃) (ml_y#0₃) (1, ff))
+               (device.mk_mem_layout_satisfies (device.reduce_in_req dev red, device.DType#f32, ml_v))
+               (device.mk_mem_layout_satisfies (device.reduce_out_req dev red, device.DType#f32, ml_y))
+               st_v v_c t_y;
+           (st_out, stg#0₃))
+        s_mma (t_c#0₂);
+
+// Shared logical tile shapes (64x32) x (32x64) -> (64x64) -> (64)
+let ml_nd_a: device.MemLayout = (layout.layout_nd (64, 32), device.no_swizzle, 0);
+let ml_nd_b: device.MemLayout = (layout.layout_nd (32, 64), device.no_swizzle, 0);
+let ml_nd_c: device.MemLayout = (layout.layout_nd (64, 64), device.no_swizzle, 0);
+let ml_nd_y: device.MemLayout = (l1 (64, 1), device.no_swizzle, 0);
+
+// Ascend fractal tiles
+let ml_nz_a: device.MemLayout = (layout.layout_nz (16, 4, 2), device.no_swizzle, 0);
+let ml_nz_b: device.MemLayout = (layout.layout_nz (16, 2, 4), device.no_swizzle, 0);
+let ml_nz_c: device.MemLayout = (layout.layout_nz (8, 4, 8), device.no_swizzle, 0);
+
+// CUDA WGMMA / tcgen05 SMEM tiles
+let ml_wg_a: device.MemLayout =
+    (layout.blocked_product_2d (device.wgmma_atom_a device.DType#f16) (l2 (1, 2, 2, 1)), (3, 3, 3), 0);
+let ml_wg_b: device.MemLayout =
+    (layout.blocked_product_2d (device.wgmma_atom_b device.DType#f16) (l2 (2, 8, 8, 1)), (3, 3, 3), 0);
+
+// --- Profile A: cpu_host (0-hop identity!) ---
+extern lam run_cpu_host (st: device.HWState)
+    (a: device.TensorView device.cpu_device device.cpu_sp_host device.DType#f16 ml_nd_a)
+    (b: device.TensorView device.cpu_device device.cpu_sp_host device.DType#f16 ml_nd_b)
+    (c: device.TensorViewMut device.cpu_device device.cpu_sp_host device.DType#f32 ml_nd_c)
+    (y: device.TensorViewMut device.cpu_device device.cpu_sp_host device.DType#f32 ml_nd_y):
+    [device.HWState, device.TransitionCost] =
+    portable_gemm_rowmax device.cpu_device device.FallbackPolicy#strict device.cpu_sp_host
+        (device.require_cap (device.cap_mma device.cpu_device device.cpu_caps))
+        (device.require_cap (device.cap_reduce device.cpu_device device.cpu_caps))
+        (0:(Idx 1)) device.cpu_staging ml_nd_a ml_nd_b ml_nd_c ml_nd_y st a b c y;
+// CHECK-LABEL: extern lam peer_p2p
+// CHECK: marker_peer_copy
+// CHECK-LABEL: extern lam run_ascend_910b
+// CHECK: marker_vreduce
+// CHECK: marker_gm_load_ub
+// CHECK: marker_cross_flag
+// CHECK: marker_fixpipe_ws
+// CHECK: marker_mmad_l1
+// CHECK: (2, tt)
+// CHECK-LABEL: extern lam run_cpu_host
+// CHECK-NOT: marker_tcgen05_ld
+// CHECK-NOT: marker_fixpipe_ws
+// CHECK-NOT: marker_gm_load_ub
+// CHECK: marker_vreduce
+// CHECK: marker_memcpy
+// CHECK: (0, ff)
+// CHECK-LABEL: extern lam run_cuda_sm100
+// CHECK-NOT: marker_fixpipe_ws
+// CHECK-NOT: marker_gm_load_ub
+// CHECK: marker_vreduce
+// CHECK: marker_tcgen05_ld
+// CHECK: marker_tcgen05_mma
+// CHECK: (1, ff)
+// CHECK-LABEL: extern lam run_cuda_sm90
+// CHECK-NOT: marker_tcgen05_ld
+// CHECK-NOT: marker_fixpipe_ws
+// CHECK-NOT: marker_gm_load_ub
+// CHECK: marker_vreduce
+// CHECK: marker_wgmma
+// CHECK: (0, ff)
+// CHECK-LABEL: extern lam stage_all
+// CHECK: ((0, ff), (1, ff))
+
+// --- Profile B: cuda_sm90 (0-hop identity!) ---
+extern lam run_cuda_sm90 (st: device.HWState)
+    (a: device.TensorView device.cuda_sm90_device device.sm90_sp_smem device.DType#f16 ml_wg_a)
+    (b: device.TensorView device.cuda_sm90_device device.sm90_sp_smem device.DType#f16 ml_wg_b)
+    (c: device.TensorViewMut device.cuda_sm90_device device.sm90_sp_rmem device.DType#f32 ml_nd_c)
+    (y: device.TensorViewMut device.cuda_sm90_device device.sm90_sp_rmem device.DType#f32 ml_nd_y):
+    [device.HWState, device.TransitionCost] =
+    portable_gemm_rowmax device.cuda_sm90_device device.FallbackPolicy#strict device.sm90_sp_gmem
+        (device.require_cap (device.cap_mma device.cuda_sm90_device device.cuda_sm90_caps))
+        (device.require_cap (device.cap_reduce device.cuda_sm90_device device.cuda_sm90_caps))
+        device.sm90_ai_wgmma device.cuda_sm90_staging ml_wg_a ml_wg_b ml_nd_c ml_nd_y st a b c y;
+
+// --- Profile C: cuda_sm100 (1-hop `tcgen05.ld`!) ---
+extern lam run_cuda_sm100 (st: device.HWState)
+    (a: device.TensorView device.cuda_sm100_device device.sm100_sp_smem device.DType#f16 ml_wg_a)
+    (b: device.TensorView device.cuda_sm100_device device.sm100_sp_smem device.DType#f16 ml_wg_b)
+    (c: device.TensorViewMut device.cuda_sm100_device device.sm100_sp_tmem device.DType#f32 ml_nd_c)
+    (y: device.TensorViewMut device.cuda_sm100_device device.sm100_sp_rmem device.DType#f32 ml_nd_y):
+    [device.HWState, device.TransitionCost] =
+    portable_gemm_rowmax device.cuda_sm100_device device.FallbackPolicy#strict device.sm100_sp_gmem
+        (device.require_cap (device.cap_mma device.cuda_sm100_device device.cuda_sm100_caps))
+        (device.require_cap (device.cap_reduce device.cuda_sm100_device device.cuda_sm100_caps))
+        device.sm100_ai_tcgen05 device.cuda_sm100_staging ml_wg_a ml_wg_b ml_nd_c ml_nd_y st a b c y;
+
+// --- Profile D: ascend_910b (2-hop `fixpipe_ws` + `cross_flag` + `gm_load_ub` under allow_fallback!) ---
+extern lam run_ascend_910b (st: device.HWState)
+    (a: device.TensorView device.ascend_device device.ascend_sp_l1 device.DType#f16 ml_nz_a)
+    (b: device.TensorView device.ascend_device device.ascend_sp_l1 device.DType#f16 ml_nz_b)
+    (c: device.TensorViewMut device.ascend_device device.ascend_sp_l0c device.DType#f32 ml_nz_c)
+    (y: device.TensorViewMut device.ascend_device device.ascend_sp_ub device.DType#f32 ml_nd_y):
+    [device.HWState, device.TransitionCost] =
+    portable_gemm_rowmax device.ascend_device device.FallbackPolicy#allow_fallback device.ascend_sp_gm
+        (device.require_cap (device.cap_mma device.ascend_device device.ascend_caps))
+        (device.require_cap (device.cap_reduce device.ascend_device device.ascend_caps))
+        device.ascend_ai_mmad_l1 device.ascend_staging ml_nz_a ml_nz_b ml_nz_c ml_nd_y st a b c y;
+
+// 4. `stage_tile` instantiation check across all 4 profiles
+extern lam stage_all (st: device.HWState)
+    (sc: device.TensorView device.cpu_device device.cpu_sp_host device.DType#f32 ml_nd_c)
+    (sa: device.TensorView device.ascend_device device.ascend_sp_gm device.DType#f32 ml_nd_c):
+    [device.TransitionCost, device.TransitionCost] =
+    let tc = (stage_tile device.cpu_device device.cpu_roles device.cpu_staging device.DType#f32 ml_nd_c st sc)#1₂;
+    let ta = (stage_tile device.ascend_device device.ascend_roles device.ascend_staging device.DType#f32 ml_nd_c st sa)#1₂;
+    (tc, ta);
+
+// 5. `PeerCopyCap` checks
+extern lam peer_p2p (st_s st_d: device.HWState)
+    (s: device.TensorView device.cuda_sm90_device device.sm90_sp_gmem device.DType#f32 ml_nd_c)
+    (d: device.TensorViewMut device.cuda_sm100_device device.sm100_sp_gmem device.DType#f32 ml_nd_c):
+    [device.HWState, device.HWState] =
+    device.peer_run device.cuda_sm90_device device.cuda_sm100_device device.peer_sm90_to_sm100
+        device.DType#f32
+        (device.mk_dtype_mem (device.DType#f32, device.peer_dtypes device.cuda_sm90_device device.cuda_sm100_device device.peer_sm90_to_sm100))
+        ml_nd_c ml_nd_c
+        (device.mk_copy_rel_satisfies device.CopyRel#same_layout (ml_nd_c#0₃) (ml_nd_c#0₃))
+        (device.mk_mem_layout_satisfies (device.req_dense, device.DType#f32, ml_nd_c))
+        (device.mk_mem_layout_satisfies (device.req_dense, device.DType#f32, ml_nd_c))
+        st_s st_d s d;

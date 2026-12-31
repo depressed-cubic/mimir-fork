@@ -1,0 +1,204 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// Phase 3 verification for Ascend 910B profile:
+//   - UB capacity = 2031616, 7 pipes
+//   - Full symbolic tiled GEMM + ReLU epilogue:
+//     Host->GM -> nd2nz -> mmadL1 -> fixpipe -> vadd/vreduce -> store
+//   - L0A(zZ) x L0B(zN) -> L0C(nZ) L0 MMA atom
+//   - Exact HIVM ODS mask asymmetry (vadd accepts f32/f16/i32_, vsel/vcmp accept bf16/fp8_*)
+//   - Proof erasure check via -o -
+plugin device;
+plugin layout;
+plugin option;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+lam l2 (s0 s1 d0 d1: Nat): layout.Layout = layout.make_layout_2d (s0, s1, d0, d1);
+lam pos (n: Nat): Nat = core.nat.add (n, 1);
+
+// 1. Structural properties: UB capacity_bytes = 2031616, 7 pipes, warp_collective = none
+let _ = refly.struc.e (device.ascend_spaces#device.ascend_sp_ub#2₅, 2031616);
+let _ = refly.struc.e (device.ascend_device#2₉, 7);
+let _ = refly.struc.e (
+    option.is_some (device.cap_warp_collective device.ascend_device device.ascend_caps),
+    ff,
+);
+
+// 2. Exact HIVM ODS mask asymmetry
+let _vadd_cap = device.require_cap (device.cap_ew_binary device.ascend_device device.ascend_caps);
+let _vadd_tbl = device.ew_binary_table device.ascend_device _vadd_cap;
+let _ = device.mk_op_dtype_mem (device.bop_add, device.DType#f32,  _vadd_tbl);
+let _ = device.mk_op_dtype_mem (device.bop_add, device.DType#f16,  _vadd_tbl);
+let _ = device.mk_op_dtype_mem (device.bop_add, device.DType#i32_, _vadd_tbl);
+
+let _vsel_cap = device.require_cap (device.cap_ew_select device.ascend_device device.ascend_caps);
+let _ = device.mk_dtype_mem (device.DType#bool_, device.ew_select_cond_mask device.ascend_device _vsel_cap);
+let _ = device.mk_dtype_mem (device.DType#i8_,   device.ew_select_cond_mask device.ascend_device _vsel_cap);
+let _ = device.mk_dtype_mem (device.DType#bf16,     device.ew_select_arm_mask device.ascend_device _vsel_cap);
+let _ = device.mk_dtype_mem (device.DType#fp8_e4m3, device.ew_select_arm_mask device.ascend_device _vsel_cap);
+let _ = device.mk_dtype_mem (device.DType#fp8_e5m2, device.ew_select_arm_mask device.ascend_device _vsel_cap);
+
+let _vcmp_cap = device.require_cap (device.cap_ew_cmp device.ascend_device device.ascend_caps);
+let _vcmp_tbl = device.ew_cmp_table device.ascend_device _vcmp_cap;
+let _ = device.mk_op_dtype_mem (device.cmp_lt, device.DType#bf16,     _vcmp_tbl);
+let _ = device.mk_op_dtype_mem (device.cmp_eq, device.DType#fp8_e4m3, _vcmp_tbl);
+
+// 3. Symbolic tiled GEMM + ReLU epilogue on Ascend 910B
+extern lam ascend_gemm_relu (mo ko no: Nat) (st: device.HWState)
+    (h_a: device.TensorView device.ascend_device device.ascend_sp_host device.DType#f16
+              (layout.layout_nd (core.nat.mul (16, pos mo), core.nat.mul (16, pos ko)), device.no_swizzle, 0))
+    (g_a: device.TensorViewMut device.ascend_device device.ascend_sp_gm device.DType#f16
+              (layout.layout_nd (core.nat.mul (16, pos mo), core.nat.mul (16, pos ko)), device.no_swizzle, 0))
+    (l1_a: device.TensorViewMut device.ascend_device device.ascend_sp_l1 device.DType#f16
+              (layout.layout_nz (16, pos mo, pos ko), device.no_swizzle, 0))
+    (l1_b: device.TensorView device.ascend_device device.ascend_sp_l1 device.DType#f16
+              (layout.layout_nz (16, pos ko, pos no), device.no_swizzle, 0))
+    (l0c: device.TensorViewMut device.ascend_device device.ascend_sp_l0c device.DType#f32
+              (layout.layout_nz (8, pos mo, core.nat.mul (2, pos no)), device.no_swizzle, 0))
+    (ub_c: device.TensorViewMut device.ascend_device device.ascend_sp_ub device.DType#f32
+              (layout.layout_nd (core.nat.mul (16, pos mo), core.nat.mul (16, pos no)), device.no_swizzle, 0))
+    (ub_bias: device.TensorView device.ascend_device device.ascend_sp_ub device.DType#f32
+              (layout.layout_nd (core.nat.mul (16, pos mo), core.nat.mul (16, pos no)), device.no_swizzle, 0))
+    (ub_row: device.TensorViewMut device.ascend_device device.ascend_sp_ub device.DType#f32
+              (l1 (core.nat.mul (16, pos mo), 1), device.no_swizzle, 0))
+    (g_out: device.TensorViewMut device.ascend_device device.ascend_sp_gm device.DType#f32
+              (layout.layout_nd (core.nat.mul (16, pos mo), core.nat.mul (16, pos no)), device.no_swizzle, 0)):
+    device.HWState =
+    let cp  = device.require_cap (device.cap_copy device.ascend_device device.ascend_caps);
+    let fcp = device.require_cap (device.cap_fused_copy device.ascend_device device.ascend_caps);
+    let mma = device.require_cap (device.cap_mma device.ascend_device device.ascend_caps);
+    let add = device.require_cap (device.cap_ew_binary device.ascend_device device.ascend_caps);
+    let red = device.require_cap (device.cap_reduce device.ascend_device device.ascend_caps);
+
+    let ml_a_nd  = (layout.layout_nd (core.nat.mul (16, pos mo), core.nat.mul (16, pos ko)), device.no_swizzle, 0);
+    let ml_a_nz  = (layout.layout_nz (16, pos mo, pos ko), device.no_swizzle, 0);
+    let ml_b_nz  = (layout.layout_nz (16, pos ko, pos no), device.no_swizzle, 0);
+    let ml_c_nz  = (layout.layout_nz (8, pos mo, core.nat.mul (2, pos no)), device.no_swizzle, 0);
+    let ml_c_nd  = (layout.layout_nd (core.nat.mul (16, pos mo), core.nat.mul (16, pos no)), device.no_swizzle, 0);
+    let ml_row   = (l1 (core.nat.mul (16, pos mo), 1), device.no_swizzle, 0);
+
+    let h2d_e   = (device.copy_edges device.ascend_device cp)#device.ascend_ei_h2d;
+    let nd2nz_e = (device.copy_edges device.ascend_device cp)#device.ascend_ei_nd2nz;
+    let st_e    = (device.copy_edges device.ascend_device cp)#device.ascend_ei_ub_gm;
+    let fix_e   = (device.fused_copy_edges device.ascend_device fcp)#device.ascend_fei_ub;
+    let atom    = (device.mma_atoms device.ascend_device mma)#device.ascend_ai_mmad_l1;
+
+    // Host -> GM
+    let s1 = (device.copy_run device.ascend_device cp
+        device.ascend_ei_h2d device.DType#f16
+        (device.mk_dtype_mem (device.DType#f16, device.ce_dtypes device.ascend_device h2d_e))
+        ml_a_nd ml_a_nd
+        (device.mk_copy_rel_satisfies (device.ce_rel device.ascend_device h2d_e) (ml_a_nd#0₃) (ml_a_nd#0₃))
+        (device.mk_mem_layout_satisfies (device.ce_src_req device.ascend_device h2d_e, device.DType#f16, ml_a_nd))
+        (device.mk_mem_layout_satisfies (device.ce_dst_req device.ascend_device h2d_e, device.DType#f16, ml_a_nd))
+        st h_a g_a)#0₂;
+
+    // GM -> L1 (nd2nz)
+    let s2 = (device.copy_run device.ascend_device cp
+        device.ascend_ei_nd2nz device.DType#f16
+        (device.mk_dtype_mem (device.DType#f16, device.ce_dtypes device.ascend_device nd2nz_e))
+        ml_a_nd ml_a_nz
+        (device.mk_copy_rel_satisfies (device.ce_rel device.ascend_device nd2nz_e) (ml_a_nd#0₃) (ml_a_nz#0₃))
+        (device.mk_mem_layout_satisfies (device.ce_src_req device.ascend_device nd2nz_e, device.DType#f16, ml_a_nd))
+        (device.mk_mem_layout_satisfies (device.ce_dst_req device.ascend_device nd2nz_e, device.DType#f16, ml_a_nz))
+        s1 (g_a#0₂) l1_a)#0₂;
+
+    // mmadL1: L1 nZ x L1 nZ -> L0C nZ
+    let s3 = (device.mma_run device.ascend_device mma
+        device.ascend_ai_mmad_l1
+        device.DType#f16 device.DType#f16 device.DType#f32 device.DType#f32
+        (device.mk_mma_dtype_mem ((device.DType#f16, device.DType#f16, device.DType#f32, device.DType#f32),
+                                  device.ma_dtypes device.ascend_device atom))
+        ml_a_nz ml_b_nz ml_c_nz
+        (layout.mk_mma_shape_compat (ml_a_nz#0₃) (ml_b_nz#0₃) (ml_c_nz#0₃))
+        (device.mk_mem_layout_satisfies (device.ma_req_a device.ascend_device atom, device.DType#f16, ml_a_nz))
+        (device.mk_mem_layout_satisfies (device.ma_req_b device.ascend_device atom, device.DType#f16, ml_b_nz))
+        (device.mk_mem_layout_satisfies (device.ma_req_c device.ascend_device atom, device.DType#f32, ml_c_nz))
+        tt s2 (l1_a#0₂) l1_b l0c)#0₂;
+
+    // fixpipe: L0C nZ -> UB ND + ReLU
+    let s4 = (device.fused_copy_run device.ascend_device fcp
+        device.ascend_fei_ub device.FusedOp#relu
+        device.DType#f32 device.DType#f32
+        (device.mk_dtype_pair_mem (device.DType#f32, device.DType#f32, device.fce_casts device.ascend_device fix_e))
+        ml_c_nz ml_c_nd
+        (layout.mk_mode_size_eq (ml_c_nz#0₃) (ml_c_nd#0₃))
+        (device.mk_mem_layout_satisfies (device.fce_src_req device.ascend_device fix_e, device.DType#f32, ml_c_nz))
+        (device.mk_mem_layout_satisfies (device.fce_dst_req device.ascend_device fix_e, device.DType#f32, ml_c_nd))
+        s3 (l0c#0₂) ub_c)#0₂;
+
+    // vadd on UB
+    let s5 = device.ew_binary_run device.ascend_device add
+        device.bop_add device.DType#f32
+        (device.mk_op_dtype_mem (device.bop_add, device.DType#f32, device.ew_binary_table device.ascend_device add))
+        ml_c_nd ml_c_nd ml_c_nd
+        (layout.mk_shape_eq (ml_c_nd#0₃) (ml_c_nd#0₃))
+        (layout.mk_shape_eq (ml_c_nd#0₃) (ml_c_nd#0₃))
+        (device.mk_mem_layout_satisfies (device.ew_binary_in_req device.ascend_device add, device.DType#f32, ml_c_nd))
+        (device.mk_mem_layout_satisfies (device.ew_binary_in_req device.ascend_device add, device.DType#f32, ml_c_nd))
+        (device.mk_mem_layout_satisfies (device.ew_binary_out_req device.ascend_device add, device.DType#f32, ml_c_nd))
+        s4 (ub_c#0₂) ub_bias ub_c;
+
+    // vreduce on UB (axis=1, keep_dim=ff -> rank-1 M)
+    let s6 = device.reduce_run device.ascend_device red
+        device.rop_max device.DType#f32
+        (device.mk_op_dtype_mem (device.rop_max, device.DType#f32, device.reduce_table device.ascend_device red))
+        ml_c_nd ml_row 1 ff
+        (layout.mk_reduced (ml_c_nd#0₃) (ml_row#0₃) (1, ff))
+        (device.mk_mem_layout_satisfies (device.reduce_in_req device.ascend_device red, device.DType#f32, ml_c_nd))
+        (device.mk_mem_layout_satisfies (device.reduce_out_req device.ascend_device red, device.DType#f32, ml_row))
+        s5 (ub_c#0₂) ub_row;
+
+    // UB -> GM store
+    (device.copy_run device.ascend_device cp
+        device.ascend_ei_ub_gm device.DType#f32
+        (device.mk_dtype_mem (device.DType#f32, device.ce_dtypes device.ascend_device st_e))
+        ml_c_nd ml_c_nd
+        (device.mk_copy_rel_satisfies (device.ce_rel device.ascend_device st_e) (ml_c_nd#0₃) (ml_c_nd#0₃))
+        (device.mk_mem_layout_satisfies (device.ce_src_req device.ascend_device st_e, device.DType#f32, ml_c_nd))
+        (device.mk_mem_layout_satisfies (device.ce_dst_req device.ascend_device st_e, device.DType#f32, ml_c_nd))
+        s6 (ub_c#0₂) g_out)#0₂;
+
+// CHECK-LABEL: extern lam ascend_gemm_relu
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK-NOT: mk_copy_rel_satisfies
+// CHECK-NOT: mk_mma_shape_compat
+// CHECK-NOT: mk_op_dtype_mem
+// CHECK: marker_gm_store
+// CHECK: marker_vreduce
+// CHECK: marker_vadd
+// CHECK: marker_fixpipe_gm
+// CHECK: marker_mmad_l1
+// CHECK: marker_nd2nz
+// CHECK: marker_host_copy
+
+// 4. L0A zZ x L0B zN -> L0C nZ concrete atom check
+extern lam ascend_l0_mma (st: device.HWState)
+    (l0a: device.TensorView device.ascend_device device.ascend_sp_l0a device.DType#f16
+              (layout.layout_zz (16, 2, 2), device.no_swizzle, 0))
+    (l0b: device.TensorView device.ascend_device device.ascend_sp_l0b device.DType#f16
+              (layout.layout_zn (16, 2, 2), device.no_swizzle, 0))
+    (l0c: device.TensorViewMut device.ascend_device device.ascend_sp_l0c device.DType#f32
+              (layout.layout_nz (8, 2, 4), device.no_swizzle, 0)):
+    device.HWState =
+    let mma  = device.require_cap (device.cap_mma device.ascend_device device.ascend_caps);
+    let atom = (device.mma_atoms device.ascend_device mma)#device.ascend_ai_mmad_l0;
+    let mlA  = (layout.layout_zz (16, 2, 2), device.no_swizzle, 0);
+    let mlB  = (layout.layout_zn (16, 2, 2), device.no_swizzle, 0);
+    let mlC  = (layout.layout_nz (8, 2, 4), device.no_swizzle, 0);
+    (device.mma_run device.ascend_device mma
+        device.ascend_ai_mmad_l0
+        device.DType#f16 device.DType#f16 device.DType#f32 device.DType#f32
+        (device.mk_mma_dtype_mem ((device.DType#f16, device.DType#f16, device.DType#f32, device.DType#f32),
+                                  device.ma_dtypes device.ascend_device atom))
+        mlA mlB mlC
+        (layout.mk_mma_shape_compat (mlA#0₃) (mlB#0₃) (mlC#0₃))
+        (device.mk_mem_layout_satisfies (device.ma_req_a device.ascend_device atom, device.DType#f16, mlA))
+        (device.mk_mem_layout_satisfies (device.ma_req_b device.ascend_device atom, device.DType#f16, mlB))
+        (device.mk_mem_layout_satisfies (device.ma_req_c device.ascend_device atom, device.DType#f32, mlC))
+        tt st l0a l0b l0c)#0₂;
+
+// CHECK-LABEL: extern lam ascend_l0_mma
+// CHECK: marker_mmad_l1

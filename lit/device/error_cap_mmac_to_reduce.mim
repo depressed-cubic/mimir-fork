@@ -1,0 +1,27 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects passing `sp_mma_c` (TMEM) directly to `reduce` (RMEM) without `mma_c_to_vec` on CUDA SM100.
+plugin device;
+plugin layout;
+
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (layout.IntTuple#leaf s, layout.IntTuple#leaf d);
+
+lam bad_mmac_to_reduce (st: device.HWState)
+    (c: device.TensorView device.cuda_sm100_device device.sm100_sp_tmem device.DType#f32
+            (layout.layout_nd (64, 64), device.no_swizzle, 0))
+    (y: device.TensorViewMut device.cuda_sm100_device device.sm100_sp_rmem device.DType#f32
+            (l1 (64, 1), device.no_swizzle, 0)):
+    device.HWState =
+    let red = device.require_cap (device.cap_reduce device.cuda_sm100_device device.cuda_sm100_caps);
+    let ml_c = (layout.layout_nd (64, 64), device.no_swizzle, 0);
+    let ml_y = (l1 (64, 1), device.no_swizzle, 0);
+    device.reduce_run device.cuda_sm100_device red
+        device.rop_max device.DType#f32
+        (device.mk_op_dtype_mem (device.rop_max, device.DType#f32, device.reduce_table device.cuda_sm100_device red))
+        ml_c ml_y 1 ff
+        (layout.mk_reduced (ml_c#0₃) (ml_y#0₃) (1, ff))
+        (device.mk_mem_layout_satisfies (device.reduce_in_req device.cuda_sm100_device red, device.DType#f32, ml_c))
+        (device.mk_mem_layout_satisfies (device.reduce_out_req device.cuda_sm100_device red, device.DType#f32, ml_y))
+        st c y;
+
+// CHECK: error:

@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects passing zZ (row-major macro) layout where nZ (col-major macro) is required.
+plugin device;
+plugin layout;
+
+let ml_zz: device.MemLayout = (layout.layout_zz (16, 4, 4), device.no_swizzle, 0);
+let bad = device.mk_mem_layout_satisfies (device.req_ascend_nz, device.DType#f16, ml_zz);
+
+// CHECK: error: outer tile stride order does not match requirement

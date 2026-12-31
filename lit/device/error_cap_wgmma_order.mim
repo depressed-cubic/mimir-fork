@@ -1,0 +1,15 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects a (128, 32) SMEM tile with valid 8x16B core-matrix contiguity
+// but illegal 64x16 WGMMA outer block ordering.
+plugin device;
+plugin layout;
+
+let bad_wgmma_ml: device.MemLayout = (
+    layout.blocked_product_2d (layout.micro_wgmma_elems 8) (layout.make_layout_2d (16, 4, 1, 16)),
+    (3, 3, 3),
+    0,
+);
+let bad = device.mk_mem_layout_satisfies (device.req_wgmma_a, device.DType#f16, bad_wgmma_ml);
+
+// CHECK: error:

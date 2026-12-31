@@ -1,0 +1,12 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects raw Host row-major -> GM col-major copy under CopyRel#same_layout.
+plugin device;
+plugin layout;
+
+let row_maj = layout.make_layout_2d (16, 32, 32, 1);
+let col_maj = layout.make_layout_2d (16, 32, 1, 16);
+
+let bad = device.mk_copy_rel_satisfies device.CopyRel#same_layout row_maj col_maj;
+
+// CHECK: error: source and destination layouts must match (CopyRel#same_layout)

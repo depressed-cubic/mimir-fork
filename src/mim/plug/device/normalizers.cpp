@@ -3,6 +3,7 @@
 
 #include <mim/axm.h>
 #include <mim/def.h>
+#include <mim/lam.h>
 #include <mim/tuple.h>
 #include <mim/union.h>
 #include <mim/world.h>
@@ -50,6 +51,10 @@ Tri tri_of_prop(World& w, const Def* ty) {
             if (acc == Tri::False) return Tri::False;
         }
         return acc;
+    }
+    if (auto arr = ty->isa<Arr>()) {
+        if (auto n = Lit::isa<u64>(arr->op(0)); n && *n == 0) return Tri::True;
+        return tri_of_prop(w, arr->body());
     }
     return Tri::Unknown;
 }
@@ -242,16 +247,41 @@ Tri check_swizzle_ok(const Def* mask, const Def* dt, const Def* sw) {
     return Tri::False;
 }
 
+/// Applies `f` to `arg` and beta-reduces any outer `Lam` applications (e.g. `TileReq` closures).
+const Def* eval_app(World& w, const Def* f, const Def* arg) {
+    const Def* cur = w.app(f, arg);
+    for (int i = 0; i < 16; ++i) {
+        if (auto app = cur->isa<App>()) {
+            if (auto lam = app->callee()->isa<Lam>()) {
+                if (lam->body()) {
+                    cur = lam->reduce_body(app->arg());
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    return cur;
+}
+
 const Def* layout_mode_at(World& w, const Def* l, u64 idx) {
     return w.app(w.annex<layout::mode_at>(), w.tuple({l, w.lit_nat(idx)}));
 }
 
 const Def* layout_pair(World& w, const Def* a, const Def* b) {
-    return w.app(w.app(w.annex<layout::pair>(), a), b);
+    auto it_ty = a->proj(3, 0)->type();
+    auto sh    = w.inj(it_ty, 1, w.tuple({w.lit_nat(2), w.tuple({a->proj(3, 0), b->proj(3, 0)})}));
+    auto st    = w.inj(it_ty, 1, w.tuple({w.lit_nat(2), w.tuple({a->proj(3, 1), b->proj(3, 1)})}));
+    auto pf    = w.tuple({a->proj(3, 2), b->proj(3, 2)});
+    return w.tuple({sh, st, pf});
+}
+
+const Def* layout_size_of(World& w, const Def* l) {
+    return w.app(w.annex<layout::size>(), l->proj(3, 0));
 }
 
 std::pair<Tri, const Def*> checked_logical_divide(World& w, const Def* a, const Def* t) {
-    auto sz_a    = w.app(w.annex<layout::layout_size>(), a);
+    auto sz_a    = layout_size_of(w, a);
     auto comp_ty = w.app(w.annex<layout::Complementable>(), w.tuple({t, sz_a}));
     auto c_tri   = tri_of_prop(w, comp_ty);
     if (c_tri != Tri::True) return {c_tri, nullptr};
@@ -268,26 +298,41 @@ std::pair<Tri, const Def*> checked_logical_divide(World& w, const Def* a, const 
     return {Tri::True, res};
 }
 
+const Def* unwrap_singleton_mode(World& w, const Def* m) {
+    auto sh = m->proj(3, 0);
+    auto st = m->proj(3, 1);
+    auto pf = m->proj(3, 2);
+    while (auto ish = sh->isa<Inj>()) {
+        if (ish->index() != 1) break;
+        auto n = Lit::isa<u64>(ish->value()->proj(2, 0));
+        if (!n || *n != 1) break;
+        auto ist = st->isa<Inj>();
+        if (!ist || ist->index() != 1) break;
+        sh = ish->value()->proj(2, 1);
+        st = ist->value()->proj(2, 1);
+        pf = pf->proj(1, 0);
+    }
+    return w.tuple({sh, st, pf});
+}
+
 /// Flattens each top-level mode of `l` (rank 1 or 2) with `coalesce` when `size` is available.
 const Def* try_coalesce_modes(World& w, const Def* l, u64 rank) {
     auto it_ty = l->proj(3, 0)->type();
     auto leaf  = [&](const Def* n) { return w.inj(it_ty, 0, n); };
-    const Def* flat_shape = nullptr;
     if (rank == 1) {
-        auto sz = w.app(w.annex<layout::size>(), l->proj(3, 0));
-        flat_shape = leaf(sz);
-    } else if (rank == 2) {
-        auto m0_sz = w.app(w.annex<layout::size>(), layout_mode_at(w, l, 0)->proj(3, 0));
-        auto m1_sz = w.app(w.annex<layout::size>(), layout_mode_at(w, l, 1)->proj(3, 0));
-        flat_shape = w.inj(it_ty, 1, w.tuple({w.lit_nat(2), w.tuple({leaf(m0_sz), leaf(m1_sz)})}));
-    } else {
-        return l;
+        auto sz         = w.app(w.annex<layout::size>(), l->proj(3, 0));
+        auto flat_shape = leaf(sz);
+        auto dom_ty     = w.app(w.annex<layout::DomainCompatible>(), w.tuple({l->proj(3, 0), flat_shape}));
+        if (tri_of_prop(w, dom_ty) != Tri::True) return l;
+        auto dom_pf = w.app(w.annex<layout::mk_domain_compatible>(), w.tuple({l->proj(3, 0), flat_shape}));
+        return unwrap_singleton_mode(w, w.app(w.annex<layout::coalesce_checked>(), w.tuple({l, flat_shape, dom_pf})));
     }
-
-    auto dom_ty = w.app(w.annex<layout::DomainCompatible>(), w.tuple({l->proj(3, 0), flat_shape}));
-    if (tri_of_prop(w, dom_ty) != Tri::True) return l;
-    auto dom_pf = w.app(w.annex<layout::mk_domain_compatible>(), w.tuple({l->proj(3, 0), flat_shape}));
-    return w.app(w.annex<layout::coalesce_checked>(), w.tuple({l, flat_shape, dom_pf}));
+    if (rank == 2) {
+        auto m0 = try_coalesce_modes(w, layout_mode_at(w, l, 0), 1);
+        auto m1 = try_coalesce_modes(w, layout_mode_at(w, l, 1), 1);
+        return layout_pair(w, m0, m1);
+    }
+    return l;
 }
 
 std::pair<Tri, const char*> check_mem_layout_satisfies(World& w, const Def* req, const Def* dt, const Def* ml) {
@@ -323,10 +368,21 @@ std::pair<Tri, const char*> check_mem_layout_satisfies(World& w, const Def* req,
     // 3. Dense slab check when `require_dense == tt`.
     if (auto dense_lit = Lit::isa<bool>(req_dense)) {
         if (*dense_lit) {
-            auto d_ty  = w.app(w.annex<layout::Dense>(), ml_layout);
-            auto d_tri = tri_of_prop(w, d_ty);
-            if (d_tri == Tri::False) return {Tri::False, "layout is not dense"};
-            acc = tri_and(acc, d_tri);
+            auto sz_l    = layout_size_of(w, ml_layout);
+            auto comp_ty = w.app(w.annex<layout::Complementable>(), w.tuple({ml_layout, sz_l}));
+            auto c_tri   = tri_of_prop(w, comp_ty);
+            if (c_tri == Tri::False) return {Tri::False, "layout is not dense"};
+            if (c_tri == Tri::True) {
+                auto comp_pf = w.app(w.annex<layout::mk_complementable>(), w.tuple({ml_layout, sz_l}));
+                auto comp    = w.app(w.annex<layout::complement_checked>(), w.tuple({ml_layout, sz_l, comp_pf}));
+                auto comp_sz = layout_size_of(w, comp);
+                auto eq_ty   = w.app(w.annex<layout::NatEq>(), w.tuple({comp_sz, w.lit_nat(1)}));
+                auto eq_tri  = tri_of_prop(w, eq_ty);
+                if (eq_tri == Tri::False) return {Tri::False, "layout is not dense"};
+                acc = tri_and(acc, eq_tri);
+            } else {
+                acc = tri_and(acc, Tri::Unknown);
+            }
         }
     } else {
         acc = tri_and(acc, Tri::Unknown);
@@ -364,8 +420,8 @@ std::pair<Tri, const char*> check_mem_layout_satisfies(World& w, const Def* req,
     auto tr_atom    = tr->proj(3, 1);
     auto tr_ord_opt = tr->proj(3, 2);
 
-    auto tiler_l = w.app(tr_tiler, dt);
-    auto atom_l  = w.app(tr_atom, dt);
+    auto tiler_l = eval_app(w, tr_tiler, dt);
+    auto atom_l  = eval_app(w, tr_atom, dt);
 
     auto rank_ml = Lit::isa<u64>(w.app(w.annex<layout::rank>(), ml_layout->proj(3, 0)));
     auto rank_t  = Lit::isa<u64>(w.app(w.annex<layout::rank>(), tiler_l->proj(3, 0)));
@@ -379,6 +435,14 @@ std::pair<Tri, const char*> check_mem_layout_satisfies(World& w, const Def* req,
         if (d_tri != Tri::True) return {Tri::Unknown, nullptr};
         inner = layout_mode_at(w, d, 0);
         outer = layout_mode_at(w, d, 1);
+    } else if (*rank_ml == 2 && *rank_t == 1) {
+        // `inner_mode_tiler`: split the innermost contiguous mode (mode 1) and check
+        // outer alignment over `(mode 0, outer_1)`.
+        auto [d1_tri, d1] = checked_logical_divide(w, layout_mode_at(w, ml_layout, 1), tiler_l);
+        if (d1_tri == Tri::False) return {Tri::False, "layout inner mode is not tile-dividable by TileReq tiler"};
+        if (d1_tri != Tri::True) return {Tri::Unknown, nullptr};
+        inner = layout_mode_at(w, d1, 0);
+        outer = layout_pair(w, layout_mode_at(w, ml_layout, 0), layout_mode_at(w, d1, 1));
     } else if (*rank_ml == 2 && *rank_t == 2) {
         auto [d0_tri, d0] = checked_logical_divide(w, layout_mode_at(w, ml_layout, 0), layout_mode_at(w, tiler_l, 0));
         if (d0_tri == Tri::False) return {Tri::False, "layout mode 0 is not tile-dividable by TileReq tiler"};
@@ -393,18 +457,31 @@ std::pair<Tri, const char*> check_mem_layout_satisfies(World& w, const Def* req,
     }
 
     // Check `LayoutEq (coalesce inner, inner_atom dt)`.
-    auto dom_ty  = w.app(w.annex<layout::DomainCompatible>(), w.tuple({inner->proj(3, 0), atom_l->proj(3, 0)}));
-    auto dom_tri = tri_of_prop(w, dom_ty);
-    if (dom_tri == Tri::False) return {Tri::False, "inner tile shape does not match inner_atom"};
-    if (dom_tri == Tri::True) {
-        auto dom_pf     = w.app(w.annex<layout::mk_domain_compatible>(), w.tuple({inner->proj(3, 0), atom_l->proj(3, 0)}));
-        auto inner_coal = w.app(w.annex<layout::coalesce_checked>(), w.tuple({inner, atom_l->proj(3, 0), dom_pf}));
-        auto eq_ty      = w.app(w.app(w.annex<layout::LayoutEq>(), inner_coal), atom_l);
-        auto eq_tri     = tri_of_prop(w, eq_ty);
-        if (eq_tri == Tri::False) return {Tri::False, "inner tile layout does not match inner_atom"};
-        acc = tri_and(acc, eq_tri);
+    // Coalesce per mode first to drop trailing unit modes introduced by `logical_divide`
+    // (e.g. `((8, 8), 1)` -> `(8, 8)`), falling back to `DomainCompatible(inner, atom_l)`
+    // when the atom expects a coarser grouping.
+    const Def* inner_to_cmp = try_coalesce_modes(w, inner, *rank_t);
+    auto eq_ty              = w.app(w.app(w.annex<layout::LayoutEq>(), inner_to_cmp), atom_l);
+    auto eq_tri             = tri_of_prop(w, eq_ty);
+    if (eq_tri == Tri::True) {
+        acc = tri_and(acc, Tri::True);
     } else {
-        acc = tri_and(acc, Tri::Unknown);
+        auto dom_ty  = w.app(w.annex<layout::DomainCompatible>(), w.tuple({inner->proj(3, 0), atom_l->proj(3, 0)}));
+        auto dom_tri = tri_of_prop(w, dom_ty);
+        if (dom_tri == Tri::False) {
+            if (eq_tri == Tri::False) return {Tri::False, "inner tile layout does not match inner_atom"};
+            return {Tri::False, "inner tile shape does not match inner_atom"};
+        }
+        if (dom_tri == Tri::True) {
+            auto dom_pf     = w.app(w.annex<layout::mk_domain_compatible>(), w.tuple({inner->proj(3, 0), atom_l->proj(3, 0)}));
+            auto inner_coal = w.app(w.annex<layout::coalesce_checked>(), w.tuple({inner, atom_l->proj(3, 0), dom_pf}));
+            auto eq2_ty     = w.app(w.app(w.annex<layout::LayoutEq>(), inner_coal), atom_l);
+            auto eq2_tri    = tri_of_prop(w, eq2_ty);
+            if (eq2_tri == Tri::False) return {Tri::False, "inner tile layout does not match inner_atom"};
+            acc = tri_and(acc, eq2_tri);
+        } else {
+            acc = tri_and(acc, Tri::Unknown);
+        }
     }
 
     // Check optional `outer_order`.
@@ -439,6 +516,20 @@ Tri check_no_gm_spill(const Def* policy, const Def* cost) {
     auto b        = Lit::isa<bool>(needs_gm);
     if (!b) return Tri::Unknown;
     return *b ? Tri::False : Tri::True;
+}
+
+std::pair<Tri, const char*> check_copy_rel_satisfies(World& w, const Def* rel, const Def* a, const Def* b) {
+    auto inj = rel->isa<Inj>();
+    if (!inj) return {Tri::Unknown, nullptr};
+    if (inj->index() == 0) {
+        auto ty = w.app(w.app(w.annex<layout::LayoutEq>(), a), b);
+        return {tri_of_prop(w, ty), "source and destination layouts must match (CopyRel#same_layout)"};
+    }
+    if (inj->index() == 1) {
+        auto ty = w.app(w.app(w.annex<layout::ModeSizeEq>(), a), b);
+        return {tri_of_prop(w, ty), "source and destination mode sizes must match (CopyRel#mode_size_eq)"};
+    }
+    return {Tri::False, "invalid CopyRel"};
 }
 
 } // namespace
@@ -579,6 +670,20 @@ const Def* normalize_require_no_gm_spill(const Def* type, const Def*, const Def*
     auto [policy, cost] = arg->projs<2>();
     return tri_to_pf(type->world(), check_no_gm_spill(policy, cost), cost,
                      "strict fallback policy forbids GM workspace spill");
+}
+
+const Def* normalize_copy_rel_satisfies_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto& w       = type->world();
+    auto [rel, a] = callee->as<App>()->uncurry_args<2>();
+    auto [tri, _] = check_copy_rel_satisfies(w, rel, a, arg);
+    return tri_to_ty(w, tri);
+}
+
+const Def* normalize_mk_copy_rel_satisfies(const Def* type, const Def* callee, const Def* arg) {
+    auto& w         = type->world();
+    auto [rel, a]   = callee->as<App>()->uncurry_args<2>();
+    auto [tri, msg] = check_copy_rel_satisfies(w, rel, a, arg);
+    return tri_to_pf(w, tri, a, msg ? msg : "copy relation not satisfied");
 }
 
 MIM_device_NORMALIZER_IMPL

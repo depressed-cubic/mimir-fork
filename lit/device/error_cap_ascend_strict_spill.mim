@@ -1,0 +1,17 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects `mma_c_to_vec` on Ascend 910B under FallbackPolicy#strict (needs GM workspace bounce).
+plugin device;
+
+let bad = device.dispatch_mma_c_to_vec
+    device.ascend_device
+    device.ascend_roles
+    device.FallbackPolicy#strict
+    device.ascend_staging
+    (device.require_no_gm_spill (
+        device.FallbackPolicy#strict,
+        device.stage_in_cost device.ascend_device device.ascend_sp_l0c device.ascend_sp_ub
+            (device.stage_mma_c_to_vec device.ascend_device device.ascend_roles device.ascend_staging),
+    ));
+
+// CHECK: error: strict fallback policy forbids GM workspace spill

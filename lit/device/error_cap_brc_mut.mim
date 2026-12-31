@@ -1,0 +1,12 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects passing a broadcast (stride-0) view as a mutable TensorViewMut (non-injective).
+plugin device;
+plugin layout;
+
+let brc_layout = layout.make_layout_2d (16, 16, 0, 1);
+lam bad_mut (p: device.hw_ptr (1, 1, device.cpu_sp_host, «layout.range_size brc_layout; device.dtype_ty device.DType#f32»)):
+    device.TensorViewMut device.cpu_device device.cpu_sp_host device.DType#f32 (brc_layout, device.no_swizzle, 0) =
+    (p, layout.mk_injective brc_layout);
+
+// CHECK: error: layout is not injective

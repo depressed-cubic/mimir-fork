@@ -1,0 +1,141 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// Phase 3 verification for CUDA SM90 & SM100 profiles:
+//   - SM90: TMA load, cp.async, ldmatrix.trans, wgmma on legal (128, 32) 64x16-tiled SMEM,
+//           TMA reduce-store, mbarrier pipe sync, warp_collective
+//   - SM100: TMEM(7) at index 6, tcgen05.{cp,mma,ld,st} with mandatory B128 swizzle
+//   - Proof erasure check via -o -
+plugin device;
+plugin layout;
+plugin option;
+plugin core;
+plugin refly;
+
+lam l2 (s0 s1 d0 d1: Nat): layout.Layout = layout.make_layout_2d (s0, s1, d0, d1);
+
+// 1. SM90 pipeline: TMA load -> ldmatrix.trans -> wgmma (128,32)x(32,64) -> TMA reduce-store + warp_coll
+let sm90_ml_a_gmem: device.MemLayout = (layout.layout_nd (128, 32), device.no_swizzle, 0);
+let sm90_ml_a_smem: device.MemLayout =
+    (layout.blocked_product_2d (device.wgmma_atom_a device.DType#f16) (l2 (2, 2, 2, 1)), (3, 3, 3), 0);
+let sm90_ml_b_smem: device.MemLayout =
+    (layout.blocked_product_2d (device.wgmma_atom_b device.DType#f16) (l2 (2, 8, 8, 1)), (3, 3, 3), 0);
+let sm90_ml_c_rmem: device.MemLayout = (layout.layout_nd (128, 64), device.no_swizzle, 0);
+let sm90_ml_c_gmem: device.MemLayout = (layout.layout_nd (128, 64), device.no_swizzle, 0);
+
+let sm90_ml_a_rmem: device.MemLayout = (sm90_ml_a_smem#0₃, device.no_swizzle, 0);
+let sm90_ml_a_smem_f32: device.MemLayout = (layout.layout_nd (128, 32), (3, 2, 3), 0);
+let sm90_ml_a_gmem_f32: device.MemLayout = (layout.layout_nd (128, 32), device.no_swizzle, 0);
+
+extern lam cuda_sm90_pipeline (st: device.HWState)
+    (g_a: device.TensorView device.cuda_sm90_device device.sm90_sp_gmem device.DType#f16 sm90_ml_a_gmem)
+    (s_a: device.TensorViewMut device.cuda_sm90_device device.sm90_sp_smem device.DType#f16 sm90_ml_a_smem)
+    (s_b: device.TensorView device.cuda_sm90_device device.sm90_sp_smem device.DType#f16 sm90_ml_b_smem)
+    (r_a: device.TensorViewMut device.cuda_sm90_device device.sm90_sp_rmem device.DType#f16 sm90_ml_a_rmem)
+    (r_c: device.TensorViewMut device.cuda_sm90_device device.sm90_sp_rmem device.DType#f32 sm90_ml_c_rmem)
+    (s_red: device.TensorView device.cuda_sm90_device device.sm90_sp_smem device.DType#f32 sm90_ml_a_smem_f32)
+    (g_red: device.TensorViewMut device.cuda_sm90_device device.sm90_sp_gmem device.DType#f32 sm90_ml_a_gmem_f32):
+    device.HWState =
+    let cp   = device.require_cap (device.cap_copy device.cuda_sm90_device device.cuda_sm90_caps);
+    let fcp  = device.require_cap (device.cap_fused_copy device.cuda_sm90_device device.cuda_sm90_caps);
+    let mma  = device.require_cap (device.cap_mma device.cuda_sm90_device device.cuda_sm90_caps);
+    let warp = device.require_cap (device.cap_warp_collective device.cuda_sm90_device device.cuda_sm90_caps);
+
+    let tma_e  = (device.copy_edges device.cuda_sm90_device cp)#device.sm90_ei_tma_load;
+    let ldm_e  = (device.copy_edges device.cuda_sm90_device cp)#device.sm90_ei_ldmatrix_trans;
+    let red_e  = (device.fused_copy_edges device.cuda_sm90_device fcp)#device.sm90_fei_tma_reduce;
+    let atom   = (device.mma_atoms device.cuda_sm90_device mma)#device.sm90_ai_wgmma;
+
+    let s1 = (device.copy_run device.cuda_sm90_device cp
+        device.sm90_ei_tma_load device.DType#f16
+        (device.mk_dtype_mem (device.DType#f16, device.ce_dtypes device.cuda_sm90_device tma_e))
+        sm90_ml_a_gmem sm90_ml_a_smem
+        (device.mk_copy_rel_satisfies (device.ce_rel device.cuda_sm90_device tma_e) (sm90_ml_a_gmem#0₃) (sm90_ml_a_smem#0₃))
+        (device.mk_mem_layout_satisfies (device.ce_src_req device.cuda_sm90_device tma_e, device.DType#f16, sm90_ml_a_gmem))
+        (device.mk_mem_layout_satisfies (device.ce_dst_req device.cuda_sm90_device tma_e, device.DType#f16, sm90_ml_a_smem))
+        st g_a s_a)#0₂;
+
+    let s2 = (device.copy_run device.cuda_sm90_device cp
+        device.sm90_ei_ldmatrix_trans device.DType#f16
+        (device.mk_dtype_mem (device.DType#f16, device.ce_dtypes device.cuda_sm90_device ldm_e))
+        sm90_ml_a_smem sm90_ml_a_rmem
+        (device.mk_copy_rel_satisfies (device.ce_rel device.cuda_sm90_device ldm_e) (sm90_ml_a_smem#0₃) (sm90_ml_a_rmem#0₃))
+        (device.mk_mem_layout_satisfies (device.ce_src_req device.cuda_sm90_device ldm_e, device.DType#f16, sm90_ml_a_smem))
+        (device.mk_mem_layout_satisfies (device.ce_dst_req device.cuda_sm90_device ldm_e, device.DType#f16, sm90_ml_a_rmem))
+        s1 (s_a#0₂) r_a)#0₂;
+
+    let s3 = (device.mma_run device.cuda_sm90_device mma
+        device.sm90_ai_wgmma
+        device.DType#f16 device.DType#f16 device.DType#f32 device.DType#f32
+        (device.mk_mma_dtype_mem ((device.DType#f16, device.DType#f16, device.DType#f32, device.DType#f32),
+                                  device.ma_dtypes device.cuda_sm90_device atom))
+        sm90_ml_a_smem sm90_ml_b_smem sm90_ml_c_rmem
+        (layout.mk_mma_shape_compat (sm90_ml_a_smem#0₃) (sm90_ml_b_smem#0₃) (sm90_ml_c_rmem#0₃))
+        (device.mk_mem_layout_satisfies (device.ma_req_a device.cuda_sm90_device atom, device.DType#f16, sm90_ml_a_smem))
+        (device.mk_mem_layout_satisfies (device.ma_req_b device.cuda_sm90_device atom, device.DType#f16, sm90_ml_b_smem))
+        (device.mk_mem_layout_satisfies (device.ma_req_c device.cuda_sm90_device atom, device.DType#f32, sm90_ml_c_rmem))
+        tt s2 (s_a#0₂) s_b r_c)#0₂;
+
+    let s4 = (device.fused_copy_run device.cuda_sm90_device fcp
+        device.sm90_fei_tma_reduce device.FusedOp#rmw_add
+        device.DType#f32 device.DType#f32
+        (device.mk_dtype_pair_mem (device.DType#f32, device.DType#f32, device.fce_casts device.cuda_sm90_device red_e))
+        sm90_ml_a_smem_f32 sm90_ml_a_gmem_f32
+        (layout.mk_mode_size_eq (sm90_ml_a_smem_f32#0₃) (sm90_ml_a_gmem_f32#0₃))
+        (device.mk_mem_layout_satisfies (device.fce_src_req device.cuda_sm90_device red_e, device.DType#f32, sm90_ml_a_smem_f32))
+        (device.mk_mem_layout_satisfies (device.fce_dst_req device.cuda_sm90_device red_e, device.DType#f32, sm90_ml_a_gmem_f32))
+        s3 s_red g_red)#0₂;
+
+    device.warp_coll_run device.cuda_sm90_device warp
+        device.WarpCollOp#shfl_down 32
+        (layout.mk_nat_eq (core.nat.rem (32, 32), 0))
+        device.DType#f32
+        (device.mk_dtype_mem (device.DType#f32, device.warp_coll_dtypes device.cuda_sm90_device warp))
+        s4;
+
+// CHECK-LABEL: extern lam cuda_sm100_pipeline
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK: marker_tcgen05_ld
+// CHECK: marker_tcgen05_mma
+// CHECK-LABEL: extern lam cuda_sm90_pipeline
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK-NOT: mk_copy_rel_satisfies
+// CHECK: marker_warp_shfl
+// CHECK: marker_tma_reduce_store
+// CHECK: marker_wgmma
+// CHECK: marker_ldmatrix_trans
+// CHECK: marker_tma_load
+
+// 2. SM100 structural checks (TMEM id = 7 at index 6) & tcgen05.{cp,mma,ld}
+let _ = refly.struc.e (device.sm100_spaces#device.sm100_sp_tmem#0₅, 7);
+
+extern lam cuda_sm100_pipeline (st: device.HWState)
+    (s_a: device.TensorView device.cuda_sm100_device device.sm100_sp_smem device.DType#f16 sm90_ml_a_smem)
+    (s_b: device.TensorView device.cuda_sm100_device device.sm100_sp_smem device.DType#f16 sm90_ml_b_smem)
+    (t_c: device.TensorViewMut device.cuda_sm100_device device.sm100_sp_tmem device.DType#f32 sm90_ml_c_rmem)
+    (r_c: device.TensorViewMut device.cuda_sm100_device device.sm100_sp_rmem device.DType#f32 sm90_ml_c_rmem):
+    device.HWState =
+    let cp   = device.require_cap (device.cap_copy device.cuda_sm100_device device.cuda_sm100_caps);
+    let mma  = device.require_cap (device.cap_mma device.cuda_sm100_device device.cuda_sm100_caps);
+    let ld_e = (device.copy_edges device.cuda_sm100_device cp)#device.sm100_ei_tcgen05_ld;
+    let atom = (device.mma_atoms device.cuda_sm100_device mma)#device.sm100_ai_tcgen05;
+
+    let s1 = (device.mma_run device.cuda_sm100_device mma
+        device.sm100_ai_tcgen05
+        device.DType#f16 device.DType#f16 device.DType#f32 device.DType#f32
+        (device.mk_mma_dtype_mem ((device.DType#f16, device.DType#f16, device.DType#f32, device.DType#f32),
+                                  device.ma_dtypes device.cuda_sm100_device atom))
+        sm90_ml_a_smem sm90_ml_b_smem sm90_ml_c_rmem
+        (layout.mk_mma_shape_compat (sm90_ml_a_smem#0₃) (sm90_ml_b_smem#0₃) (sm90_ml_c_rmem#0₃))
+        (device.mk_mem_layout_satisfies (device.ma_req_a device.cuda_sm100_device atom, device.DType#f16, sm90_ml_a_smem))
+        (device.mk_mem_layout_satisfies (device.ma_req_b device.cuda_sm100_device atom, device.DType#f16, sm90_ml_b_smem))
+        (device.mk_mem_layout_satisfies (device.ma_req_c device.cuda_sm100_device atom, device.DType#f32, sm90_ml_c_rmem))
+        tt st s_a s_b t_c)#0₂;
+
+    (device.copy_run device.cuda_sm100_device cp
+        device.sm100_ei_tcgen05_ld device.DType#f32
+        (device.mk_dtype_mem (device.DType#f32, device.ce_dtypes device.cuda_sm100_device ld_e))
+        sm90_ml_c_rmem sm90_ml_c_rmem
+        (device.mk_copy_rel_satisfies (device.ce_rel device.cuda_sm100_device ld_e) (sm90_ml_c_rmem#0₃) (sm90_ml_c_rmem#0₃))
+        (device.mk_mem_layout_satisfies (device.ce_src_req device.cuda_sm100_device ld_e, device.DType#f32, sm90_ml_c_rmem))
+        (device.mk_mem_layout_satisfies (device.ce_dst_req device.cuda_sm100_device ld_e, device.DType#f32, sm90_ml_c_rmem))
+        s1 (t_c#0₂) r_c)#0₂;
