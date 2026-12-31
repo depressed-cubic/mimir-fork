@@ -331,49 +331,169 @@ bool collect_pairs(const View& sh, const View& st, std::vector<Dim>& out) {
     return true;
 }
 
-/// The factors of a `core.nat.mul` tree. Multiplication on `Nat` is associative
-/// and commutative, so this is the canonical view for comparing product terms
-/// that the one-step `core.nat` normalizer left associated differently.
-void collect_factors(const Def* x, DefVec& out) {
-    if (auto m = Axm::isa(core::nat::mul, x)) {
-        auto [a, b] = m->arg()->projs<2>();
-        collect_factors(a->zonk(), out);
-        collect_factors(b->zonk(), out);
-    } else {
-        out.push_back(x->zonk());
-    }
+/// Lean-exact `Nat` divisibility and division (total on zero).
+bool nat_dvd(u64 a, u64 b) { return a == 0 ? b == 0 : b % a == 0; }
+u64 nat_div(u64 a, u64 b) { return b == 0 ? 0 : a / b; }
+
+/// Overflow-checked unsigned multiplication.
+std::optional<u64> checked_mul(u64 a, u64 b) {
+    if (a != 0 && b > std::numeric_limits<u64>::max() / a) return {};
+    return a * b;
 }
 
-/// Equality of two `Nat` terms up to associativity and commutativity of `*`.
-///
-/// `Def::cmp` only sees the shape of the `Def` DAG, so `(T*U)*s`, `T*(U*s)` and
-/// `U*(T*s)` are three different nodes. Flattening both sides into a factor
-/// multiset is sound (it is exactly AC-equality) and lets `coalesce` decide
-/// merges whose stride products were merely written with different parentheses.
-///
-/// The multiset is keyed by node identity: `World::unify` interns every `Def`,
-/// so two equal factors *are* the same pointer (`Def::cmp` itself short-circuits
-/// on `a == b`, as does `core::ncmp::e`). That keeps this linear, where a
-/// comparison-based match would be `n log n` at best — `Def::cmp` is only a
-/// partial order (`Cmp::U` for distinct mutables), so sorting factors needs the
-/// gid tiebreak that `Def::less` warns about.
+/// Three-valued logic for sound symbolic checks (`Unknown` stays stuck).
+enum class Tri { False, True, Unknown };
+
+/// Multiplicative normal form of a `core.nat.mul` tree: `coeff * Π syms`.
+struct SymNat {
+    u64 coeff = 1;
+    DefVec syms;
+
+    bool is_lit() const { return syms.empty(); }
+    bool is_zero() const { return coeff == 0; }
+    bool is_one() const { return coeff == 1 && syms.empty(); }
+};
+
+bool decompose_into(const Def* x, SymNat& out) {
+    x = x->zonk();
+    if (auto l = Lit::isa<u64>(x)) {
+        if (*l == 0) {
+            out.coeff = 0;
+            out.syms.clear();
+            return true;
+        }
+        auto next = checked_mul(out.coeff, *l);
+        if (!next) return false;
+        out.coeff = *next;
+        return true;
+    }
+    if (auto m = Axm::isa(core::nat::mul, x)) {
+        auto [a, b] = m->arg()->projs<2>();
+        if (!decompose_into(a, out)) return false;
+        if (out.coeff == 0) return true;
+        return decompose_into(b, out);
+    }
+    out.syms.push_back(x);
+    return true;
+}
+
+std::optional<SymNat> decompose(const Def* x) {
+    SymNat sn;
+    if (!decompose_into(x, sn)) return {};
+    return sn;
+}
+
+const Def* rebuild(World& w, const SymNat& sn) {
+    if (sn.coeff == 0) return w.lit_nat(0);
+    if (sn.syms.empty()) return w.lit_nat(sn.coeff);
+
+    const Def* res = (sn.coeff == 1) ? nullptr : w.lit_nat(sn.coeff);
+    for (auto s : sn.syms)
+        res = res ? w.call(core::nat::mul, Defs{res, s}) : s;
+    return res;
+}
+
+/// Sound structural positivity check on `Nat` terms.
+bool is_pos_def(const Def* x) {
+    x = x->zonk();
+    if (auto l = Lit::isa<u64>(x)) return *l > 0;
+    if (auto a = Axm::isa(core::nat::add, x)) {
+        auto [lhs, rhs] = a->arg()->projs<2>();
+        return is_pos_def(lhs) || is_pos_def(rhs);
+    }
+    if (auto m = Axm::isa(core::nat::mul, x)) {
+        auto [lhs, rhs] = m->arg()->projs<2>();
+        return is_pos_def(lhs) && is_pos_def(rhs);
+    }
+    return false;
+}
+
+bool is_pos(const SymNat& sn) {
+    if (sn.coeff == 0) return false;
+    return std::all_of(sn.syms.begin(), sn.syms.end(), is_pos_def);
+}
+
+/// Multiset subtraction preserving the order of remaining elements in `big`.
+std::optional<DefVec> subtract_syms(const DefVec& big, const DefVec& small) {
+    if (small.empty()) return big;
+
+    std::unordered_map<const Def*, size_t> need;
+    need.reserve(small.size());
+    for (auto s : small) ++need[s];
+
+    DefVec rem;
+    rem.reserve(big.size());
+    size_t matched = 0;
+    for (auto b : big) {
+        auto it = need.find(b);
+        if (it != need.end() && it->second > 0) {
+            --it->second;
+            ++matched;
+        } else {
+            rem.push_back(b);
+        }
+    }
+    if (matched != small.size()) return {};
+    return rem;
+}
+
+std::optional<SymNat> sym_mul(const SymNat& a, const SymNat& b) {
+    if (a.is_zero() || b.is_zero()) return SymNat{0, {}};
+    auto c = checked_mul(a.coeff, b.coeff);
+    if (!c) return {};
+    DefVec syms;
+    syms.reserve(a.syms.size() + b.syms.size());
+    syms.insert(syms.end(), a.syms.begin(), a.syms.end());
+    syms.insert(syms.end(), b.syms.begin(), b.syms.end());
+    return SymNat{*c, std::move(syms)};
+}
+
+bool sym_equal(const SymNat& a, const SymNat& b) {
+    if (a.coeff != b.coeff || a.syms.size() != b.syms.size()) return false;
+    return subtract_syms(a.syms, b.syms).has_value();
+}
+
+/// Sound tri-state symbolic divisibility `a ∣ b`.
+Tri sym_dvd(const SymNat& a, const SymNat& b) {
+    if (a.is_lit() && b.is_lit()) return nat_dvd(a.coeff, b.coeff) ? Tri::True : Tri::False;
+    if (b.is_zero()) return Tri::True;
+    if (a.is_zero()) return is_pos(b) ? Tri::False : Tri::Unknown;
+    if (nat_dvd(a.coeff, b.coeff) && subtract_syms(b.syms, a.syms)) return Tri::True;
+    return Tri::Unknown;
+}
+
+/// Exact symbolic quotient `b / a` when `a` is non-zero and structurally divides `b`.
+std::optional<SymNat> sym_div(const SymNat& b, const SymNat& a) {
+    if (a.is_zero()) return {};
+    if (b.is_zero()) return SymNat{0, {}};
+    if (!nat_dvd(a.coeff, b.coeff)) return {};
+    auto rem = subtract_syms(b.syms, a.syms);
+    if (!rem) return {};
+    return SymNat{b.coeff / a.coeff, std::move(*rem)};
+}
+
+/// Sound tri-state symbolic inequality `a ≤ b`.
+Tri sym_le(const SymNat& a, const SymNat& b) {
+    if (a.is_lit() && b.is_lit()) return a.coeff <= b.coeff ? Tri::True : Tri::False;
+    if (a.is_zero()) return Tri::True;
+    if (b.is_zero()) return is_pos(a) ? Tri::False : Tri::Unknown;
+    if (sym_dvd(a, b) == Tri::True && is_pos(b)) return Tri::True;
+    if (auto q = sym_div(a, b); q && is_pos(a)) {
+        if (q->is_one()) return Tri::True;
+        if (q->coeff >= 2 && is_pos(*q)) return Tri::False;
+    }
+    return Tri::Unknown;
+}
+
+/// Equality of two `Nat` terms up to associativity and commutativity of `*`
+/// (plus literal-factor folding via `SymNat`).
 bool mul_equal(const Def* a, const Def* b) {
     if (Def::cmp(a->zonk(), b->zonk()) == Def::Cmp::E) return true;
 
-    DefVec fa, fb;
-    collect_factors(a, fa);
-    collect_factors(b, fb);
-    if (fa.size() != fb.size()) return false;
-
-    std::unordered_map<const Def*, size_t> count;
-    count.reserve(fa.size());
-    for (auto x : fa) ++count[x];
-    for (auto y : fb) {
-        auto it = count.find(y);
-        if (it == count.end() || it->second == 0) return false;
-        --it->second;
-    }
-    return true; // equal sizes + every y consumed a distinct x
+    auto sa = decompose(a);
+    auto sb = decompose(b);
+    if (!sa || !sb) return false;
+    return sym_equal(*sa, *sb);
 }
 
 /// Lean's `_coal_list`: drop unit dims and merge contiguous neighbours, right-to-left.
@@ -471,70 +591,85 @@ const Def* coalesce_rec(World& w, const Def* it, const View& sh, const View& st,
     return layout_value(w, it, make_nest(w, it, shapes), make_nest(w, it, strides));
 }
 
-/// Lean-exact `Nat` divisibility and division (total on zero).
-bool nat_dvd(u64 a, u64 b) { return a == 0 ? b == 0 : b % a == 0; }
-u64 nat_div(u64 a, u64 b) { return b == 0 ? 0 : a / b; }
-
-/// Overflow-checked unsigned multiplication.
-std::optional<u64> checked_mul(u64 a, u64 b) {
-    if (a != 0 && b > std::numeric_limits<u64>::max() / a) return {};
-    return a * b;
-}
-
-/// Collects literal leaf extents left-to-right; returns `false` if any leaf is symbolic.
-bool collect_lit_leaves(const View& v, std::vector<u64>& out) {
-    if (v.is_leaf) {
-        auto l = Lit::isa<u64>(v.val);
-        if (!l) return false;
-        out.push_back(*l);
-        return true;
-    }
-
-    for (auto k : v.kids) {
-        auto kv = view(k);
-        if (!kv || !collect_lit_leaves(*kv, out)) return false;
-    }
-    return true;
-}
-
 /// `StrideDiv (shape, d)` as a type: `[]` when valid, `⊥` when violated, `nullptr` when stuck.
 const Def* stride_div_ty(World& w, const View& vsh, const Def* d_def) {
-    auto ld = Lit::isa<u64>(d_def);
-    if (!ld) return nullptr;
+    auto d_sn = decompose(d_def);
+    if (!d_sn) return nullptr;
 
-    std::vector<u64> leaves;
-    if (!collect_lit_leaves(vsh, leaves)) return nullptr;
+    DefVec leaves;
+    if (!collect_leaves(vsh, leaves)) return nullptr;
 
-    u64 p = 1;
-    for (u64 s : leaves) {
-        if (!nat_dvd(p, *ld) && !nat_dvd(*ld, p)) return w.type_bot();
-        auto np = checked_mul(p, s);
+    SymNat p{1, {}};
+    bool any_unknown = false;
+    for (auto s_def : leaves) {
+        auto r1 = sym_dvd(p, *d_sn);
+        auto r2 = sym_dvd(*d_sn, p);
+        if (r1 == Tri::False && r2 == Tri::False) return w.type_bot();
+        if (r1 != Tri::True && r2 != Tri::True) any_unknown = true;
+
+        auto s_sn = decompose(s_def);
+        auto np   = s_sn ? sym_mul(p, *s_sn) : std::nullopt;
         if (!np) return nullptr;
-        p = *np;
+        p = std::move(*np);
     }
-    if (!nat_dvd(p, *ld) && !nat_dvd(*ld, p)) return w.type_bot();
-    return w.sigma();
+    auto r1 = sym_dvd(p, *d_sn);
+    auto r2 = sym_dvd(*d_sn, p);
+    if (r1 == Tri::False && r2 == Tri::False) return w.type_bot();
+    if (r1 != Tri::True && r2 != Tri::True) any_unknown = true;
+
+    return any_unknown ? nullptr : w.sigma();
 }
 
 /// `ShapeDiv (shape, s, d)` as a type: `[]` when valid, `⊥` when violated, `nullptr` when stuck.
+/// Includes the `s ≤ p / d` disjunct so truncated compositions finishing before mode `r` pass.
 const Def* shape_div_ty(World& w, const View& vsh, const Def* s_def, const Def* d_def) {
-    auto ls = Lit::isa<u64>(s_def);
-    auto ld = Lit::isa<u64>(d_def);
-    if (!ls || !ld) return nullptr;
+    auto s_sn = decompose(s_def);
+    auto d_sn = decompose(d_def);
+    if (!s_sn || !d_sn) return nullptr;
 
-    std::vector<u64> leaves;
-    if (!collect_lit_leaves(vsh, leaves)) return nullptr;
+    DefVec leaves;
+    if (!collect_leaves(vsh, leaves)) return nullptr;
 
-    u64 p = 1;
-    for (u64 ext : leaves) {
-        if (!(*ld > p) && !nat_dvd(nat_div(p, *ld), *ls)) return w.type_bot();
-        auto np = checked_mul(p, ext);
+    SymNat p{1, {}};
+    bool any_unknown = false;
+    for (auto ext_def : leaves) {
+        if (p.is_lit() && d_sn->is_lit()) {
+            if (!(d_sn->coeff > p.coeff)) {
+                SymNat q{nat_div(p.coeff, d_sn->coeff), {}};
+                auto r1 = sym_dvd(q, *s_sn);
+                auto r2 = sym_le(*s_sn, q);
+                if (r1 == Tri::False && r2 == Tri::False) return w.type_bot();
+                if (r1 != Tri::True && r2 != Tri::True) any_unknown = true;
+            }
+        } else if (sym_dvd(p, *d_sn) == Tri::True && is_pos(*d_sn)) {
+            // `d = p * k > 0`: either `k == 1` (`p / d == 1 ∣ s`) or `k >= 2` (`d > p`).
+        } else if (auto q = sym_div(p, *d_sn)) {
+            auto r1 = sym_dvd(*q, *s_sn);
+            auto r2 = sym_le(*s_sn, *q);
+            if (r1 == Tri::False && r2 == Tri::False) return w.type_bot();
+            if (r1 != Tri::True && r2 != Tri::True) any_unknown = true;
+        } else {
+            any_unknown = true;
+        }
+
+        auto ext_sn = decompose(ext_def);
+        auto np     = ext_sn ? sym_mul(p, *ext_sn) : std::nullopt;
         if (!np) return nullptr;
-        p = *np;
+        p = std::move(*np);
     }
-    u64 total = p;
-    if (!(*ls <= 1 || *ld == 0 || *ls <= total / *ld)) return w.type_bot();
-    return w.sigma();
+
+    if (!(s_sn->is_lit() && s_sn->coeff <= 1)) {
+        auto sd = sym_mul(*s_sn, *d_sn);
+        if (!sd) {
+            any_unknown = true;
+        } else {
+            auto r = sym_le(*sd, p);
+            if (r == Tri::False && ((s_sn->is_lit() && s_sn->coeff > 1) || (s_sn->coeff >= 2 && is_pos(*s_sn))))
+                return w.type_bot();
+            if (r != Tri::True) any_unknown = true;
+        }
+    }
+    return any_unknown ? nullptr : w.sigma();
 }
 
 /// `Composable (a, b)` as a type; reduces structurally on `nest`.
@@ -586,39 +721,71 @@ const Def* mk_composable_rec(World& w, const Def* a, const View& vb_sh, const Vi
 }
 
 /// Walks `a`'s shape/stride tree left-to-right, applying `_delta d_cur` and
-/// truncating extents by `s_cur`. `a`'s shape leaves must be literals; stride
-/// leaves may be arbitrary `Def`s.
+/// truncating extents by `s_cur` using symbolic factor-multiset division.
 bool comp_leaf_rec(World& w,
                    const Def* it,
                    const View& ash,
                    const View& ast,
-                   u64& d_cur,
-                   u64& s_cur,
+                   SymNat& d_cur,
+                   SymNat& s_cur,
                    const Def*& out_sh,
                    const Def*& out_st) {
     if (ash.is_leaf) {
         if (!ast.is_leaf) return false;
-        auto s_lit = Lit::isa<u64>(ash.val);
-        if (!s_lit) return false;
+        auto s_sn = decompose(ash.val);
+        if (!s_sn) return false;
 
-        u64 k         = std::gcd(*s_lit, d_cur);
-        u64 s1        = (k == 0) ? 0 : (*s_lit / k);
-        const Def* d1 = w.call(core::nat::mul, Defs{ast.val, w.lit_nat(d_cur)});
-        d_cur         = (k == 0) ? 0 : (d_cur / k);
-
-        u64 s2;
-        if (s_cur == 0 || s1 == 0) {
-            s2    = 0;
-            s_cur = 1;
-        } else if (s1 <= s_cur) {
-            s2    = s1;
-            s_cur = s_cur / s1;
+        // Step 1: `_delta` with symbolic divisibility fast paths.
+        const Def* d1 = w.call(core::nat::mul, Defs{ast.val, rebuild(w, d_cur)});
+        SymNat s1;
+        if (s_sn->is_lit() && d_cur.is_lit()) {
+            u64 k = std::gcd(s_sn->coeff, d_cur.coeff);
+            s1    = SymNat{(k == 0) ? 0 : (s_sn->coeff / k), {}};
+            d_cur = SymNat{(k == 0) ? 0 : (d_cur.coeff / k), {}};
+        } else if (auto qd = sym_div(d_cur, *s_sn)) {
+            s1    = SymNat{1, {}};
+            d_cur = std::move(*qd);
+        } else if (auto qs = sym_div(*s_sn, d_cur)) {
+            s1    = std::move(*qs);
+            d_cur = SymNat{1, {}};
         } else {
-            s2    = s_cur;
-            s_cur = 1;
+            return false;
         }
 
-        out_sh = make_leaf(w, it, w.lit_nat(s2));
+        // Step 2: truncate `s1` by `s_cur`.
+        SymNat s2;
+        if (s1.is_lit() && s_cur.is_lit()) {
+            if (s_cur.coeff == 0 || s1.coeff == 0) {
+                s2    = SymNat{0, {}};
+                s_cur = SymNat{1, {}};
+            } else if (s1.coeff <= s_cur.coeff) {
+                s2    = SymNat{s1.coeff, {}};
+                s_cur = SymNat{s_cur.coeff / s1.coeff, {}};
+            } else {
+                s2    = SymNat{s_cur.coeff, {}};
+                s_cur = SymNat{1, {}};
+            }
+        } else if (s_cur.is_zero() || s1.is_zero()) {
+            s2    = SymNat{0, {}};
+            s_cur = SymNat{1, {}};
+        } else if (s_cur.is_one()) {
+            if (!is_pos(s1)) return false;
+            s2    = SymNat{1, {}};
+            s_cur = SymNat{1, {}};
+        } else if (s1.is_one()) {
+            if (!is_pos(s_cur)) return false;
+            s2 = SymNat{1, {}};
+        } else if (auto qs = sym_div(s_cur, s1); qs && is_pos(s_cur)) {
+            s2    = std::move(s1);
+            s_cur = std::move(*qs);
+        } else if (sym_dvd(s_cur, s1) == Tri::True && is_pos(s1)) {
+            s2    = std::move(s_cur);
+            s_cur = SymNat{1, {}};
+        } else {
+            return false;
+        }
+
+        out_sh = make_leaf(w, it, rebuild(w, s2));
         out_st = make_leaf(w, it, d1);
         return true;
     }
@@ -646,15 +813,13 @@ bool comp_leaf_rec(World& w,
 const Def* compose_rec(World& w, const Def* it, const View& ash, const View& ast, const View& bsh, const View& bst) {
     if (bsh.is_leaf != bst.is_leaf) return nullptr;
     if (bsh.is_leaf) {
-        auto ls = Lit::isa<u64>(bsh.val);
-        auto ld = Lit::isa<u64>(bst.val);
-        if (!ls || !ld) return nullptr;
+        auto s_cur = decompose(bsh.val);
+        auto d_cur = decompose(bst.val);
+        if (!s_cur || !d_cur) return nullptr;
 
-        u64 d_cur      = *ld;
-        u64 s_cur      = *ls;
         const Def* osh = nullptr;
         const Def* ost = nullptr;
-        if (!comp_leaf_rec(w, it, ash, ast, d_cur, s_cur, osh, ost)) return nullptr;
+        if (!comp_leaf_rec(w, it, ash, ast, *d_cur, *s_cur, osh, ost)) return nullptr;
         return layout_value(w, it, osh, ost);
     }
 
@@ -674,36 +839,57 @@ const Def* compose_rec(World& w, const Def* it, const View& ash, const View& ast
     return layout_value(w, it, make_nest(w, it, shapes), make_nest(w, it, strides));
 }
 
-/// Extracts literal `(extent, stride)` leaves, drops `s == 1` and `d == 0`, and
-/// stably sorts ascending by stride (Lean's `_sort_by_stride`).
-std::optional<std::vector<std::pair<u64, u64>>> extract_sorted_active_dims(const View& ash, const View& ast) {
+struct SymDim {
+    SymNat s;
+    u64 d;
+};
+
+/// Extracts `(extent, stride)` leaves, drops literal `s == 1` and `d == 0`,
+/// requires literal strides on active dims, and stably sorts ascending by stride.
+std::optional<std::vector<SymDim>> extract_sorted_active_dims(const View& ash, const View& ast) {
     std::vector<Dim> raw;
     if (!collect_pairs(ash, ast, raw)) return {};
 
-    std::vector<std::pair<u64, u64>> active;
+    std::vector<SymDim> active;
     active.reserve(raw.size());
     for (auto [s_def, d_def] : raw) {
         auto ls = Lit::isa<u64>(s_def);
         auto ld = Lit::isa<u64>(d_def);
-        if (!ls || !ld) return {};
-        if (*ls == 1 || *ld == 0) continue;
-        active.emplace_back(*ls, *ld);
+        if ((ls && *ls == 1) || (ld && *ld == 0)) continue;
+        if (!ld) return {};
+        auto s_sn = decompose(s_def);
+        if (!s_sn) return {};
+        active.push_back(SymDim{std::move(*s_sn), *ld});
     }
 
-    std::stable_sort(active.begin(), active.end(), [](const auto& x, const auto& y) { return x.second < y.second; });
+    std::stable_sort(active.begin(), active.end(), [](const SymDim& x, const SymDim& y) { return x.d < y.d; });
     return active;
 }
 
-/// Evaluates `Complementable (a, m)`: returns `true`/`false` if decided, `std::nullopt` on overflow.
-std::optional<bool> check_complement_div(const std::vector<std::pair<u64, u64>>& active, u64 m) {
-    u64 cur = 1;
-    for (auto [s, d] : active) {
-        if (cur == 0 || s == 0 || !nat_dvd(cur, d)) return false;
-        auto next = checked_mul(s, d);
-        if (!next) return {};
-        cur = *next;
+/// Evaluates `Complementable (a, m)` soundly using `SymNat` and `is_pos`.
+Tri check_complement_div(const std::vector<SymDim>& active, const SymNat& m_sn) {
+    SymNat cur{1, {}};
+    bool any_unknown = false;
+    for (const auto& dim : active) {
+        auto d_sn = SymNat{dim.d, {}};
+        if (cur.is_zero() || dim.s.is_zero()) return Tri::False;
+        if (!is_pos(cur) || !is_pos(dim.s)) {
+            any_unknown = true;
+        }
+        auto dvd = sym_dvd(cur, d_sn);
+        if (dvd == Tri::False) return Tri::False;
+        if (dvd == Tri::Unknown) any_unknown = true;
+
+        auto next = sym_mul(dim.s, d_sn);
+        if (!next) return Tri::Unknown;
+        cur = std::move(*next);
     }
-    return cur > 0 && nat_dvd(cur, m) && m > 0;
+    if (cur.is_zero() || m_sn.is_zero()) return Tri::False;
+    if (!is_pos(cur) || !is_pos(m_sn)) any_unknown = true;
+    auto dvd = sym_dvd(cur, m_sn);
+    if (dvd == Tri::False) return Tri::False;
+    if (dvd == Tri::Unknown) any_unknown = true;
+    return any_unknown ? Tri::Unknown : Tri::True;
 }
 
 } // namespace
@@ -858,6 +1044,14 @@ const Def* normalize_range_size(const Def* type, const Def*, const Def* arg) {
     auto vst = view(arg->proj(3, 1));
     if (!vsh || !vst) return {};
 
+    // Fast paths for 1-leaf layouts avoid `(s - 1) + 1` getting stuck on symbolic `s`.
+    if (vsh->is_leaf && vst->is_leaf) {
+        if (auto ld = Lit::isa<u64>(vst->val)) {
+            if (*ld == 1) return vsh->val;
+            if (*ld == 0 && is_pos_def(vsh->val)) return w.lit_nat(1);
+        }
+    }
+
     auto sz = size_of(w, *vsh);
     if (!sz) return {};
 
@@ -1000,57 +1194,61 @@ const Def* normalize_compose_checked(const Def* type, const Def* callee, const D
 const Def* normalize_complementable_ty(const Def* type, const Def*, const Def* arg) {
     auto& w     = type->world();
     auto [a, m] = arg->projs<2>();
-    auto lm     = Lit::isa<u64>(m);
+    auto m_sn   = decompose(m);
     auto va_sh  = view(a->proj(3, 0));
     auto va_st  = view(a->proj(3, 1));
-    if (!lm || !va_sh || !va_st) return {};
+    if (!m_sn || !va_sh || !va_st) return {};
 
     auto active = extract_sorted_active_dims(*va_sh, *va_st);
     if (!active) return {};
-    auto ok = check_complement_div(*active, *lm);
-    if (!ok) return {};
-    return *ok ? w.sigma() : w.type_bot();
+    auto ok = check_complement_div(*active, *m_sn);
+    if (ok == Tri::Unknown) return {};
+    return ok == Tri::True ? w.sigma() : w.type_bot();
 }
 
 const Def* normalize_mk_complementable(const Def* type, const Def*, const Def* arg) {
     auto& w     = type->world();
     auto [a, m] = arg->projs<2>();
-    auto lm     = Lit::isa<u64>(m);
+    auto m_sn   = decompose(m);
     auto va_sh  = view(a->proj(3, 0));
     auto va_st  = view(a->proj(3, 1));
-    if (!lm || !va_sh || !va_st) return {};
+    if (!m_sn || !va_sh || !va_st) return {};
 
     auto active = extract_sorted_active_dims(*va_sh, *va_st);
     if (!active) return {};
-    auto ok = check_complement_div(*active, *lm);
-    if (!ok) return {};
-    if (!*ok) a->blame("layout is not complementable to bound").bail();
+    auto ok = check_complement_div(*active, *m_sn);
+    if (ok == Tri::Unknown) return {};
+    if (ok == Tri::False) a->blame("layout is not complementable to bound").bail();
     return w.tuple();
 }
 
 const Def* normalize_complement_checked(const Def* type, const Def*, const Def* arg) {
     auto& w        = type->world();
     auto [a, m, _] = arg->projs<3>();
-    auto lm        = Lit::isa<u64>(m);
+    auto m_sn      = decompose(m);
     auto va_sh     = view(a->proj(3, 0));
     auto va_st     = view(a->proj(3, 1));
-    if (!lm || !va_sh || !va_st) return {};
+    if (!m_sn || !va_sh || !va_st) return {};
 
     auto active = extract_sorted_active_dims(*va_sh, *va_st);
     if (!active) return {};
+    if (check_complement_div(*active, *m_sn) != Tri::True) return {};
 
     std::vector<Dim> raw_gaps;
     raw_gaps.reserve(active->size() + 1);
-    u64 cur = 1;
-    for (auto [s, d] : *active) {
-        if (cur == 0 || s == 0 || !nat_dvd(cur, d)) return {};
-        raw_gaps.emplace_back(w.lit_nat(d / cur), w.lit_nat(cur));
-        auto next = checked_mul(s, d);
+    SymNat cur{1, {}};
+    for (const auto& dim : *active) {
+        auto d_sn = SymNat{dim.d, {}};
+        auto gap  = sym_div(d_sn, cur);
+        if (!gap) return {};
+        raw_gaps.emplace_back(rebuild(w, *gap), rebuild(w, cur));
+        auto next = sym_mul(dim.s, d_sn);
         if (!next) return {};
-        cur = *next;
+        cur = std::move(*next);
     }
-    if (cur == 0 || *lm == 0 || !nat_dvd(cur, *lm)) return {};
-    raw_gaps.emplace_back(w.lit_nat(*lm / cur), w.lit_nat(cur));
+    auto tail = sym_div(*m_sn, cur);
+    if (!tail) return {};
+    raw_gaps.emplace_back(rebuild(w, *tail), rebuild(w, cur));
 
     return dims_to_coal_layout(w, type->proj(3, 0), coal_list(w, raw_gaps));
 }

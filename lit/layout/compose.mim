@@ -50,3 +50,14 @@ extern lam sym_stride (w x y z: Nat): layout.Layout =
 let _ = refly.struc.e (
     layout.pairs (sym_stride (1, 1, 1, 1)),
     ((1, 72), (1, 24), (1, 4), (4, 2)));
+
+// 7. Truncation completing before later mode (`s ≤ p_r / d`):
+//    ((4, 6):(1, 4)) ∘ (2:1) -> (2, 1):(1, 4)
+let c7 = layout.compose a (l1 (2, 1));
+let _ = refly.struc.e (layout.pairs c7, ((2, 1), (1, 4)));
+let _ = refly.struc.e (layout.layout_size c7, 2);
+
+// 8. CuTe whitepaper example: ((6, 2):(8, 2)) ∘ ((4, 3):(3, 1))
+let c8 = layout.compose (l2 (6, 2) (8, 2)) (l2 (4, 3) (3, 1));
+let _ = refly.struc.e (layout.pairs c8, ((2, 24), (2, 2), (3, 8), (1, 2)));
+let _ = refly.struc.e (layout.layout_size c8, 12);

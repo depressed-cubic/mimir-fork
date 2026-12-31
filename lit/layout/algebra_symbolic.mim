@@ -1,14 +1,21 @@
 // RUN: %mim %s -o - | %FileCheck %s
 //
-// Symbolic typechecking of pure-MimIR `pair`, `Dividable`, `logical_divide`,
-// `Productable`, and `logical_product`, plus symbolic `compose` / `complement`.
+// Symbolic typechecking & Case-1 reduction (`SymNat` + `is_pos`) for pure-MimIR
+// `pair`, `Dividable`, `logical_divide`, `Productable`, `logical_product`,
+// `compose`, and `complement`. Functions are named alphabetically to match
+// MimIR's printer order.
 plugin layout;
 plugin core;
 
 lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
 lam it4 (a b c d: Nat): layout.IntTuple =
     layout.IntTuple#nest (4, (layout.IntTuple#leaf a, layout.IntTuple#leaf b,
                               layout.IntTuple#leaf c, layout.IntTuple#leaf d));
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+lam l2 (s0 s1: Nat) (d0 d1: Nat): layout.Layout = layout.make_layout (it2 (s0, s1), it2 (d0, d1));
+lam pos (n: Nat): Nat = core.nat.add (n, 1);
 
 extern lam a_sym_pair (a: layout.Layout) (b: layout.Layout): layout.Layout =
     layout.pair a b;
@@ -28,7 +35,64 @@ extern lam c_sym_prod (a: layout.Layout) (b: layout.Layout) (pf: layout.Producta
 
 extern lam d_sym_stride_compose (w x y z: Nat): layout.Layout =
     layout.compose (layout.make_layout (it4 (3, 6, 2, 8), it4 (w, x, y, z)))
-                   (layout.make_layout (it1 4, it1 72));
+                   (l1 (4, 72));
 // CHECK-LABEL: extern lam d_sym_stride_compose
 // CHECK-NOT: layout.compose_checked
 // CHECK: core.nat.mul
+
+extern lam e_sym_compose_divisible (m n: Nat): layout.Layout =
+    let tm = core.nat.mul (8, pos m);
+    let tn = core.nat.mul (8, pos n);
+    layout.compose (l2 (tm, tn) (1, tm)) (l1 (8, 1));
+// CHECK-LABEL: extern lam e_sym_compose_divisible
+// CHECK-NOT: layout.compose_checked
+
+extern lam f_sym_compose_strided (m n s0 s1: Nat): layout.Layout =
+    let tm = core.nat.mul (8, pos m);
+    let tn = core.nat.mul (4, pos n);
+    layout.compose (l2 (tm, tn) (s0, s1)) (l1 (4, 2));
+// CHECK-LABEL: extern lam f_sym_compose_strided
+// CHECK-NOT: layout.compose_checked
+
+extern lam g_sym_compose_cross_mode (m: Nat): layout.Layout =
+    layout.compose (l2 (4, core.nat.mul (6, pos m)) (1, 4)) (l1 (12, 2));
+// CHECK-LABEL: extern lam g_sym_compose_cross_mode
+// CHECK-NOT: layout.compose_checked
+
+extern lam h_sym_complement_bound (m: Nat): layout.Layout =
+    layout.complement (l1 (4, 2), core.nat.mul (8, pos m));
+// CHECK-LABEL: extern lam h_sym_complement_bound
+// CHECK-NOT: layout.complement_checked
+
+extern lam i_sym_divide_2d (m n: Nat): layout.Layout =
+    let tm = core.nat.mul (8, pos m);
+    let tn = core.nat.mul (8, pos n);
+    layout.logical_divide (l2 (tm, tn) (1, tm)) (l1 (8, 1));
+// CHECK-LABEL: extern lam i_sym_divide_2d
+// CHECK-NOT: layout.complement_checked
+// CHECK-NOT: layout.compose_checked
+
+extern lam j_sym_product_grid (m: Nat): layout.Layout =
+    layout.logical_product (l1 (4, 1)) (layout.id (pos m));
+// CHECK-LABEL: extern lam j_sym_product_grid
+// CHECK-NOT: layout.complement_checked
+// CHECK-NOT: layout.compose_checked
+
+extern lam k_sym_product_tile (m: Nat): layout.Layout =
+    layout.logical_product (l1 (core.nat.mul (4, pos m), 1)) (l1 (3, 1));
+// CHECK-LABEL: extern lam k_sym_product_tile
+// CHECK-NOT: layout.complement_checked
+// CHECK-NOT: layout.compose_checked
+
+// Soundness: unconstrained `m: Nat` may be 0, so both must stay stuck.
+extern lam l_sym_stuck_nonpos (m: Nat): layout.Layout =
+    layout.logical_divide (l1 (core.nat.mul (8, m), 1)) (l1 (8, 1));
+// CHECK-LABEL: extern lam l_sym_stuck_nonpos
+// CHECK: layout.complement_checked
+// CHECK: layout.compose_checked
+
+// Soundness: `m + 1` is not known to be divisible by 4, so compose stays stuck.
+extern lam m_sym_stuck_indivisible (m: Nat): layout.Layout =
+    layout.compose (l1 (pos m, 1)) (l1 (4, 1));
+// CHECK-LABEL: extern lam m_sym_stuck_indivisible
+// CHECK: layout.compose_checked
