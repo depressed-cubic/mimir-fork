@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+// Reducing axis 1 of (4, 8) with keep_dim = ff should yield (4), not (8).
+let bad = layout.mk_reduced
+    (layout.layout_nd (4, 8))
+    (layout.id 8)
+    (1, ff);
+// CHECK: error: layouts do not match reduction

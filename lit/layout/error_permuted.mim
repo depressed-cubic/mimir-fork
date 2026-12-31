@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+// Wrong permutation: (4, 8) with perm (0, 1) does not match (8, 4).
+let bad = layout.mk_permuted
+    (layout.layout_nd (4, 8))
+    (layout.layout_nd (8, 4))
+    (layout.IntTuple#nest (2, (layout.IntTuple#leaf 0, layout.IntTuple#leaf 1)));
+// CHECK: error: layouts are not permuted by given permutation

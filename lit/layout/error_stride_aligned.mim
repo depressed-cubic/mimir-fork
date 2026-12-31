@@ -1,0 +1,7 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+// 17-elem stride is not 16-elem aligned (e.g. 32B UB alignment for f16).
+let bad = layout.mk_stride_aligned (layout.make_layout_2d (4, 8, 17, 1), 0, 16);
+// CHECK: error: layout or offset is not stride-aligned

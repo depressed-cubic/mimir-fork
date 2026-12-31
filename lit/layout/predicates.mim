@@ -1,0 +1,205 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// Concrete and symbolic (`m_o`, `n_o`, `k_o`) tests for all 12 `SymNat`-backed
+// layout predicates, verifying proof erasure to `()` in `-o -` output.
+plugin layout;
+plugin core;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam it3 (a b c: Nat): layout.IntTuple =
+    layout.IntTuple#nest (3, (layout.IntTuple#leaf a, layout.IntTuple#leaf b, layout.IntTuple#leaf c));
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+lam l2 (s0 s1 d0 d1: Nat): layout.Layout = layout.make_layout_2d (s0, s1, d0, d1);
+lam l3 (s0 s1 s2 d0 d1 d2: Nat): layout.Layout =
+    layout.make_layout (it3 (s0, s1, s2), it3 (d0, d1, d2));
+lam pos (n: Nat): Nat = core.nat.add (n, 1);
+
+// 0. Upgraded `same_nat` (AC equality in DomainCompatible)
+extern lam a0_domain_compat_ac (m n: Nat): layout.DomainCompatible (it2 (pos m, pos n), it1 (core.nat.mul (pos n, pos m))) =
+    layout.mk_domain_compatible (it2 (pos m, pos n), it1 (core.nat.mul (pos n, pos m)));
+// CHECK-LABEL: extern lam a0_domain_compat_ac
+// CHECK-NOT: mk_domain_compatible
+// CHECK: ()
+
+// 1. NatEq
+extern lam a1_nat_eq (m n: Nat): layout.NatEq (core.nat.mul (16, core.nat.mul (pos m, pos n)),
+                                               core.nat.mul (pos n, core.nat.mul (pos m, 16))) =
+    layout.mk_nat_eq (core.nat.mul (16, core.nat.mul (pos m, pos n)),
+                      core.nat.mul (pos n, core.nat.mul (pos m, 16)));
+// CHECK-LABEL: extern lam a1_nat_eq
+// CHECK-NOT: mk_nat_eq
+// CHECK: ()
+
+// 2. LayoutEq
+extern lam a2_layout_eq (m n: Nat): layout.LayoutEq (l2 (core.nat.mul (16, pos m), pos n, pos n, 1))
+                                                    (l2 (core.nat.mul (pos m, 16), pos n, pos n, 1)) =
+    layout.mk_layout_eq (l2 (core.nat.mul (16, pos m), pos n, pos n, 1))
+                        (l2 (core.nat.mul (pos m, 16), pos n, pos n, 1));
+// CHECK-LABEL: extern lam a2_layout_eq
+// CHECK-NOT: mk_layout_eq
+// CHECK: ()
+
+// 3. ModeSizeEq (ND vs nZ fractal symbolically!)
+extern lam a3_mode_size_eq (m n: Nat): layout.ModeSizeEq (layout.layout_nd (core.nat.mul (16, pos m), core.nat.mul (16, pos n)))
+                                                         (layout.layout_nz (16, pos m, pos n)) =
+    layout.mk_mode_size_eq (layout.layout_nd (core.nat.mul (16, pos m), core.nat.mul (16, pos n)))
+                           (layout.layout_nz (16, pos m, pos n));
+// CHECK-LABEL: extern lam a3_mode_size_eq
+// CHECK-NOT: mk_mode_size_eq
+// CHECK: ()
+
+// 4. ShapeEq (ignores strides)
+extern lam a4_shape_eq (m n: Nat): layout.ShapeEq (l2 (pos m, pos n, 1, pos m))
+                                                  (layout.layout_nd (pos m, pos n)) =
+    layout.mk_shape_eq (l2 (pos m, pos n, 1, pos m))
+                       (layout.layout_nd (pos m, pos n));
+// CHECK-LABEL: extern lam a4_shape_eq
+// CHECK-NOT: mk_shape_eq
+// CHECK: ()
+
+// 5. Injective (padded, concrete, symbolic ND, symbolic nZ, unit/empty)
+extern lam a5_injective_padded (): layout.Injective (l2 (4, 2, 1, 8)) =
+    layout.mk_injective (l2 (4, 2, 1, 8));
+// CHECK-LABEL: extern lam a5_injective_padded
+// CHECK-NOT: mk_injective
+// CHECK: ()
+
+extern lam a6_injective_sym (m n: Nat): layout.Injective (layout.layout_nz (16, pos m, pos n)) =
+    layout.mk_injective (layout.layout_nz (16, pos m, pos n));
+// CHECK-LABEL: extern lam a6_injective_sym
+// CHECK-NOT: mk_injective
+// CHECK: ()
+
+extern lam a7_injective_unit_zero (): layout.Injective (l2 (1, 4, 0, 1)) =
+    layout.mk_injective (l2 (1, 4, 0, 1));
+// CHECK-LABEL: extern lam a7_injective_unit_zero
+// CHECK-NOT: mk_injective
+// CHECK: ()
+
+extern lam a8_injective_empty (): layout.Injective (l2 (4, 0, 0, 1)) =
+    layout.mk_injective (l2 (4, 0, 0, 1));
+// CHECK-LABEL: extern lam a8_injective_empty
+// CHECK-NOT: mk_injective
+// CHECK: ()
+
+// 6. StrideAligned
+extern lam a9_stride_aligned (m: Nat): layout.StrideAligned (l2 (pos m, 4, 16, core.nat.mul (32, pos m)), 32, 16) =
+    layout.mk_stride_aligned (l2 (pos m, 4, 16, core.nat.mul (32, pos m)), 32, 16);
+// CHECK-LABEL: extern lam a9_stride_aligned
+// CHECK-NOT: mk_stride_aligned
+// CHECK: ()
+
+// 7. NoBroadcast
+extern lam b0_no_brc (m n: Nat): layout.NoBroadcast (layout.layout_nd (pos m, pos n)) =
+    layout.mk_no_broadcast (layout.layout_nd (pos m, pos n));
+// CHECK-LABEL: extern lam b0_no_brc
+// CHECK-NOT: mk_no_broadcast
+// CHECK: ()
+
+// 8. OrderMatches (nZ outer = col_major, zZ/zN outer = row_major)
+extern lam b1_order_nz (m n: Nat): layout.OrderMatches (l2 (pos m, pos n, 1, pos m), layout.Order#col_major) =
+    layout.mk_order_matches (l2 (pos m, pos n, 1, pos m), layout.Order#col_major);
+// CHECK-LABEL: extern lam b1_order_nz
+// CHECK-NOT: mk_order_matches
+// CHECK: ()
+
+extern lam b2_order_nz_outer (m n: Nat):
+    let zd = layout.zipped_divide_2d (layout.layout_nz (16, pos m, pos n)) (l1 (16, 1)) (l1 (16, 1));
+    let outer = layout.coalesce (layout.mode_at (zd, 1), it2 (pos m, pos n));
+    layout.OrderMatches (outer, layout.Order#col_major) =
+    let zd = layout.zipped_divide_2d (layout.layout_nz (16, pos m, pos n)) (l1 (16, 1)) (l1 (16, 1));
+    let outer = layout.coalesce (layout.mode_at (zd, 1), it2 (pos m, pos n));
+    layout.mk_order_matches (outer, layout.Order#col_major);
+// CHECK-LABEL: extern lam b2_order_nz_outer
+// CHECK-NOT: mk_order_matches
+// CHECK: ()
+
+extern lam b3_order_zz_outer (m k: Nat):
+    let zd = layout.zipped_divide_2d (layout.layout_zz (16, pos m, pos k)) (l1 (16, 1)) (l1 (16, 1));
+    let outer = layout.coalesce (layout.mode_at (zd, 1), it2 (pos m, pos k));
+    layout.OrderMatches (outer, layout.Order#row_major) =
+    let zd = layout.zipped_divide_2d (layout.layout_zz (16, pos m, pos k)) (l1 (16, 1)) (l1 (16, 1));
+    let outer = layout.coalesce (layout.mode_at (zd, 1), it2 (pos m, pos k));
+    layout.mk_order_matches (outer, layout.Order#row_major);
+// CHECK-LABEL: extern lam b3_order_zz_outer
+// CHECK-NOT: mk_order_matches
+// CHECK: ()
+
+extern lam b4_order_zn_outer (k n: Nat):
+    let zd = layout.zipped_divide_2d (layout.layout_zn (16, pos k, pos n)) (l1 (16, 1)) (l1 (16, 1));
+    let outer = layout.coalesce (layout.mode_at (zd, 1), it2 (pos k, pos n));
+    layout.OrderMatches (outer, layout.Order#row_major) =
+    let zd = layout.zipped_divide_2d (layout.layout_zn (16, pos k, pos n)) (l1 (16, 1)) (l1 (16, 1));
+    let outer = layout.coalesce (layout.mode_at (zd, 1), it2 (pos k, pos n));
+    layout.mk_order_matches (outer, layout.Order#row_major);
+// CHECK-LABEL: extern lam b4_order_zn_outer
+// CHECK-NOT: mk_order_matches
+// CHECK: ()
+
+// 9. Broadcastable (unit extent AND stride-0 broadcast axis)
+extern lam b5_brc_unit (m n: Nat): layout.Broadcastable (l2 (pos m, 1, 1, 1)) (layout.layout_nd (pos m, pos n)) (it1 1) =
+    layout.mk_broadcastable (l2 (pos m, 1, 1, 1)) (layout.layout_nd (pos m, pos n)) (it1 1);
+// CHECK-LABEL: extern lam b5_brc_unit
+// CHECK-NOT: mk_broadcastable
+// CHECK: ()
+
+extern lam b6_brc_zero_stride (m n: Nat): layout.Broadcastable (l2 (pos m, pos n, 1, 0)) (layout.layout_nd (pos m, pos n)) (it1 1) =
+    layout.mk_broadcastable (l2 (pos m, pos n, 1, 0)) (layout.layout_nd (pos m, pos n)) (it1 1);
+// CHECK-LABEL: extern lam b6_brc_zero_stride
+// CHECK-NOT: mk_broadcastable
+// CHECK: ()
+
+// 10. Permuted
+extern lam b7_permuted (m n: Nat): layout.Permuted (layout.layout_nd (pos m, pos n))
+                                                   (layout.layout_nd (pos n, pos m))
+                                                   (it2 (1, 0)) =
+    layout.mk_permuted (layout.layout_nd (pos m, pos n))
+                       (layout.layout_nd (pos n, pos m))
+                       (it2 (1, 0));
+// CHECK-LABEL: extern lam b7_permuted
+// CHECK-NOT: mk_permuted
+// CHECK: ()
+
+// 11. Reduced (keep_dim = ff and keep_dim = tt)
+extern lam b8_reduced_drop (m n: Nat): layout.Reduced (layout.layout_nd (pos m, pos n)) (l1 (pos m, 1)) (1, ff) =
+    layout.mk_reduced (layout.layout_nd (pos m, pos n)) (l1 (pos m, 1)) (1, ff);
+// CHECK-LABEL: extern lam b8_reduced_drop
+// CHECK-NOT: mk_reduced
+// CHECK: ()
+
+extern lam b9_reduced_keep (m n: Nat): layout.Reduced (layout.layout_nd (pos m, pos n)) (l2 (pos m, 1, 1, 1)) (1, tt) =
+    layout.mk_reduced (layout.layout_nd (pos m, pos n)) (l2 (pos m, 1, 1, 1)) (1, tt);
+// CHECK-LABEL: extern lam b9_reduced_keep
+// CHECK-NOT: mk_reduced
+// CHECK: ()
+
+// 12. MmaShapeCompat (2D symbolic fractal AND 3D batched)
+extern lam c0_mma_2d (m k n: Nat):
+    layout.MmaShapeCompat (layout.layout_zz (16, pos m, pos k))
+                          (layout.layout_zn (16, pos k, pos n))
+                          (layout.layout_nz (16, pos m, pos n)) =
+    layout.mk_mma_shape_compat (layout.layout_zz (16, pos m, pos k))
+                               (layout.layout_zn (16, pos k, pos n))
+                               (layout.layout_nz (16, pos m, pos n));
+// CHECK-LABEL: extern lam c0_mma_2d
+// CHECK-NOT: mk_mma_shape_compat
+// CHECK: ()
+
+extern lam c1_mma_3d (b m k n: Nat):
+    layout.MmaShapeCompat (l3 (pos b, pos m, pos k, core.nat.mul (pos m, pos k), pos k, 1))
+                          (l3 (pos b, pos k, pos n, core.nat.mul (pos k, pos n), pos n, 1))
+                          (l3 (pos b, pos m, pos n, core.nat.mul (pos m, pos n), pos n, 1)) =
+    layout.mk_mma_shape_compat (l3 (pos b, pos m, pos k, core.nat.mul (pos m, pos k), pos k, 1))
+                               (l3 (pos b, pos k, pos n, core.nat.mul (pos k, pos n), pos n, 1))
+                               (l3 (pos b, pos m, pos n, core.nat.mul (pos m, pos n), pos n, 1));
+// CHECK-LABEL: extern lam c1_mma_3d
+// CHECK-NOT: mk_mma_shape_compat
+// CHECK: ()
+
+// Soundness: unconstrained `m: Nat` may be 0, so OrderMatches stays stuck.
+extern lam z_order_stuck (m n: Nat): layout.OrderMatches (l2 (m, n, 1, m), layout.Order#col_major) =
+    layout.mk_order_matches (l2 (m, n, 1, m), layout.Order#col_major);
+// CHECK-LABEL: extern lam z_order_stuck
+// CHECK: layout.mk_order_matches

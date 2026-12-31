@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+// Mismatched K dimension: (16, 32) x (16, 64) -> (16, 64).
+let bad = layout.mk_mma_shape_compat
+    (layout.layout_nd (16, 32))
+    (layout.layout_nd (16, 64))
+    (layout.layout_nd (16, 64));
+// CHECK: error: layouts are not MMA-shape-compatible

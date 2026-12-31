@@ -1,0 +1,6 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+let bad = layout.mk_injective (layout.make_layout_2d (4, 2, 0, 1));
+// CHECK: error: layout is not injective

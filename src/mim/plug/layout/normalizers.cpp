@@ -239,12 +239,23 @@ const Def* prefix_product_rec(World& w, const View& v, const Def* scale, const D
     return make_nest(w, it, kids);
 }
 
+/// Three-valued logic for sound symbolic checks (`Unknown` stays stuck).
+enum class Tri { False, True, Unknown };
+
+/// Equality of two `Nat` terms up to associativity and commutativity of `*`
+/// (plus literal-factor folding via `SymNat`).
+bool mul_equal(const Def* a, const Def* b);
+
+/// Sound tri-state equality of two `Nat` terms via `SymNat`.
+Tri nat_eq_tri(const Def* x, const Def* y);
+
 /// `[]` if `x` and `y` are provably equal, `⊥` if provably different, stuck otherwise.
 const Def* same_nat(World& w, const Def* x, const Def* y) {
-    if (x == y) return w.sigma();
-    auto lx = Lit::isa<u64>(x);
-    auto ly = Lit::isa<u64>(y);
-    if (lx && ly) return *lx == *ly ? w.sigma() : w.type_bot();
+    switch (nat_eq_tri(x, y)) {
+    case Tri::True: return w.sigma();
+    case Tri::False: return w.type_bot();
+    case Tri::Unknown: return nullptr;
+    }
     return nullptr;
 }
 
@@ -340,9 +351,6 @@ std::optional<u64> checked_mul(u64 a, u64 b) {
     if (a != 0 && b > std::numeric_limits<u64>::max() / a) return {};
     return a * b;
 }
-
-/// Three-valued logic for sound symbolic checks (`Unknown` stays stuck).
-enum class Tri { False, True, Unknown };
 
 /// Multiplicative normal form of a `core.nat.mul` tree: `coeff * Π syms`.
 struct SymNat {
@@ -839,13 +847,80 @@ const Def* compose_rec(World& w, const Def* it, const View& ash, const View& ast
     return layout_value(w, it, make_nest(w, it, shapes), make_nest(w, it, strides));
 }
 
+/// Sound tri-state equality of two `Nat` terms via `SymNat`.
+Tri nat_eq_tri(const Def* x, const Def* y) {
+    if (mul_equal(x, y)) return Tri::True;
+    auto sx = decompose(x);
+    auto sy = decompose(y);
+    if (!sx || !sy) return Tri::Unknown;
+    if (sx->is_lit() && sy->is_lit()) return sx->coeff == sy->coeff ? Tri::True : Tri::False;
+    if (sym_le(*sx, *sy) == Tri::False || sym_le(*sy, *sx) == Tri::False) return Tri::False;
+    return Tri::Unknown;
+}
+
+/// Three-valued conjunction.
+Tri tri_and(Tri a, Tri b) {
+    if (a == Tri::False || b == Tri::False) return Tri::False;
+    if (a == Tri::True && b == Tri::True) return Tri::True;
+    return Tri::Unknown;
+}
+
+/// `true` iff `s` is provably `>= 2`.
+bool is_definitely_gt_one(const SymNat& s) {
+    return (s.is_lit() && s.coeff > 1) || (s.coeff >= 2 && is_pos(s));
+}
+
+/// `true` iff `s` is provably `<= 1`.
+bool is_definitely_le_one(const SymNat& s) { return s.is_lit() && s.coeff <= 1; }
+
+/// Sound tri-state comparison of two `SymNat` terms (`-1`, `0`, `+1`).
+std::optional<int> sym_cmp(const SymNat& a, const SymNat& b) {
+    auto ab = sym_le(a, b);
+    auto ba = sym_le(b, a);
+    if (ab == Tri::True && ba == Tri::True) return 0;
+    if (ab == Tri::True || ba == Tri::False) return -1;
+    if (ba == Tri::True || ab == Tri::False) return 1;
+    return {};
+}
+
+const Def* tri_to_ty(World& w, Tri r) {
+    if (r == Tri::Unknown) return {};
+    return r == Tri::True ? w.sigma() : w.type_bot();
+}
+
+const Def* tri_to_pf(World& w, Tri r, const Def* blame_def, const char* msg) {
+    if (r == Tri::Unknown) return {};
+    if (r == Tri::False) blame_def->blame("{}", msg).bail();
+    return w.tuple();
+}
+
 struct SymDim {
     SymNat s;
-    u64 d;
+    SymNat d;
 };
 
+/// Stable sort ascending by `d` using `sym_cmp`; returns `false` if any pair is incomparable.
+bool sort_sym_dims(std::vector<SymDim>& dims) {
+    for (size_t i = 0; i != dims.size(); ++i)
+        for (size_t j = i + 1; j != dims.size(); ++j)
+            if (!sym_cmp(dims[i].d, dims[j].d)) return false;
+
+    for (size_t i = 1; i < dims.size(); ++i) {
+        SymDim key = std::move(dims[i]);
+        size_t j   = i;
+        while (j > 0) {
+            auto c = sym_cmp(dims[j - 1].d, key.d);
+            if (!c || *c <= 0) break;
+            dims[j] = std::move(dims[j - 1]);
+            --j;
+        }
+        dims[j] = std::move(key);
+    }
+    return true;
+}
+
 /// Extracts `(extent, stride)` leaves, drops literal `s == 1` and `d == 0`,
-/// requires literal strides on active dims, and stably sorts ascending by stride.
+/// and stably sorts ascending by `SymNat` stride.
 std::optional<std::vector<SymDim>> extract_sorted_active_dims(const View& ash, const View& ast) {
     std::vector<Dim> raw;
     if (!collect_pairs(ash, ast, raw)) return {};
@@ -853,16 +928,14 @@ std::optional<std::vector<SymDim>> extract_sorted_active_dims(const View& ash, c
     std::vector<SymDim> active;
     active.reserve(raw.size());
     for (auto [s_def, d_def] : raw) {
-        auto ls = Lit::isa<u64>(s_def);
-        auto ld = Lit::isa<u64>(d_def);
-        if ((ls && *ls == 1) || (ld && *ld == 0)) continue;
-        if (!ld) return {};
         auto s_sn = decompose(s_def);
-        if (!s_sn) return {};
-        active.push_back(SymDim{std::move(*s_sn), *ld});
+        auto d_sn = decompose(d_def);
+        if (!s_sn || !d_sn) return {};
+        if (s_sn->is_one() || d_sn->is_zero()) continue;
+        active.push_back(SymDim{std::move(*s_sn), std::move(*d_sn)});
     }
 
-    std::stable_sort(active.begin(), active.end(), [](const SymDim& x, const SymDim& y) { return x.d < y.d; });
+    if (!sort_sym_dims(active)) return {};
     return active;
 }
 
@@ -871,16 +944,13 @@ Tri check_complement_div(const std::vector<SymDim>& active, const SymNat& m_sn) 
     SymNat cur{1, {}};
     bool any_unknown = false;
     for (const auto& dim : active) {
-        auto d_sn = SymNat{dim.d, {}};
         if (cur.is_zero() || dim.s.is_zero()) return Tri::False;
-        if (!is_pos(cur) || !is_pos(dim.s)) {
-            any_unknown = true;
-        }
-        auto dvd = sym_dvd(cur, d_sn);
+        if (!is_pos(cur) || !is_pos(dim.s)) any_unknown = true;
+        auto dvd = sym_dvd(cur, dim.d);
         if (dvd == Tri::False) return Tri::False;
         if (dvd == Tri::Unknown) any_unknown = true;
 
-        auto next = sym_mul(dim.s, d_sn);
+        auto next = sym_mul(dim.s, dim.d);
         if (!next) return Tri::Unknown;
         cur = std::move(*next);
     }
@@ -890,6 +960,443 @@ Tri check_complement_div(const std::vector<SymDim>& active, const SymNat& m_sn) 
     if (dvd == Tri::False) return Tri::False;
     if (dvd == Tri::Unknown) any_unknown = true;
     return any_unknown ? Tri::Unknown : Tri::True;
+}
+
+/// Telescoping fast path for `range_size`: if the active dims (non-unit,
+/// non-zero-stride) form a unique chain `d_{π(0)} = 1`, `d_{π(i+1)} = s_{π(i)} * d_{π(i)}`,
+/// then `range_size == Π s_{π(i)}` unconditionally for all `s_i ∈ ℕ` (including `0` and `1`).
+const Def* range_size_telescoping(World& w, const View& sh, const View& st) {
+    std::vector<Dim> raw;
+    if (!collect_pairs(sh, st, raw)) return nullptr;
+
+    std::vector<SymDim> active;
+    active.reserve(raw.size());
+    for (auto [s_def, d_def] : raw) {
+        auto s_sn = decompose(s_def);
+        auto d_sn = decompose(d_def);
+        if (!s_sn || !d_sn) return nullptr;
+        if (s_sn->is_zero()) return w.lit_nat(0);
+        if (s_sn->is_one() || d_sn->is_zero()) continue;
+        active.push_back(SymDim{std::move(*s_sn), std::move(*d_sn)});
+    }
+    if (active.empty()) return w.lit_nat(1);
+
+    std::vector<bool> used(active.size(), false);
+    SymNat cur{1, {}};
+    for (size_t step = 0; step != active.size(); ++step) {
+        std::optional<size_t> match;
+        for (size_t j = 0; j != active.size(); ++j) {
+            if (used[j]) continue;
+            if (sym_equal(active[j].d, cur)) {
+                if (match) return nullptr; // ambiguous duplicate stride
+                match = j;
+            }
+        }
+        if (!match) return nullptr;
+        used[*match] = true;
+        auto next    = sym_mul(active[*match].s, cur);
+        if (!next) return nullptr;
+        cur = std::move(*next);
+    }
+    return rebuild(w, cur);
+}
+
+/// Returns top-level mode sizes (rank-1 returns `{size}`).
+std::optional<DefVec> mode_sizes_of(World& w, const View& v) {
+    if (v.is_leaf) return DefVec{v.val};
+    DefVec out;
+    out.reserve(v.kids.size());
+    for (auto k : v.kids) {
+        auto kv = view(k);
+        if (!kv) return {};
+        auto sz = size_of(w, *kv);
+        if (!sz) return {};
+        out.push_back(sz);
+    }
+    return out;
+}
+
+/// Parses an `IntTuple` as a flat list of literal `Nat`s (single `leaf` or `nest` of `leaf`s).
+std::optional<std::vector<u64>> parse_nat_list(const View& v) {
+    if (v.is_leaf) {
+        auto l = Lit::isa<u64>(v.val);
+        if (!l) return {};
+        return std::vector<u64>{*l};
+    }
+    std::vector<u64> out;
+    out.reserve(v.kids.size());
+    for (auto k : v.kids) {
+        auto kv = view(k);
+        if (!kv || !kv->is_leaf) return {};
+        auto l = Lit::isa<u64>(kv->val);
+        if (!l) return {};
+        out.push_back(*l);
+    }
+    return out;
+}
+
+/// Checks structural congruence and leafwise `nat_eq_tri` on shape (and optionally stride).
+Tri layout_trees_eq_tri(const View& ash, const View& bsh, const View* ast, const View* bst) {
+    if (ash.is_leaf != bsh.is_leaf) return Tri::False;
+    if (ash.is_leaf) {
+        auto r = nat_eq_tri(ash.val, bsh.val);
+        if (ast && bst) {
+            if (!ast->is_leaf || !bst->is_leaf) return Tri::False;
+            r = tri_and(r, nat_eq_tri(ast->val, bst->val));
+        }
+        return r;
+    }
+    if (ash.kids.size() != bsh.kids.size()) return Tri::False;
+    if (ast && bst && (ast->is_leaf || bst->is_leaf || ast->kids.size() != bst->kids.size())) return Tri::False;
+
+    Tri acc = Tri::True;
+    for (size_t i = 0; i != ash.kids.size(); ++i) {
+        auto kas = view(ash.kids[i]);
+        auto kbs = view(bsh.kids[i]);
+        if (!kas || !kbs) return Tri::Unknown;
+        std::optional<View> kat, kbt;
+        if (ast && bst) {
+            kat = view(ast->kids[i]);
+            kbt = view(bst->kids[i]);
+            if (!kat || !kbt) return Tri::Unknown;
+        }
+        acc = tri_and(acc, layout_trees_eq_tri(*kas, *kbs, kat ? &*kat : nullptr, kbt ? &*kbt : nullptr));
+        if (acc == Tri::False) return Tri::False;
+    }
+    return acc;
+}
+
+Tri check_layout_eq(const Def* a, const Def* b) {
+    auto vash = view(a->proj(3, 0));
+    auto vast = view(a->proj(3, 1));
+    auto vbsh = view(b->proj(3, 0));
+    auto vbst = view(b->proj(3, 1));
+    if (!vash || !vast || !vbsh || !vbst) return Tri::Unknown;
+    return layout_trees_eq_tri(*vash, *vbsh, &*vast, &*vbst);
+}
+
+Tri check_shape_eq(const Def* a, const Def* b) {
+    auto vash = view(a->proj(3, 0));
+    auto vbsh = view(b->proj(3, 0));
+    if (!vash || !vbsh) return Tri::Unknown;
+    return layout_trees_eq_tri(*vash, *vbsh, nullptr, nullptr);
+}
+
+Tri check_mode_size_eq(World& w, const Def* a, const Def* b) {
+    auto vash = view(a->proj(3, 0));
+    auto vbsh = view(b->proj(3, 0));
+    if (!vash || !vbsh) return Tri::Unknown;
+    auto ma = mode_sizes_of(w, *vash);
+    auto mb = mode_sizes_of(w, *vbsh);
+    if (!ma || !mb) return Tri::Unknown;
+    if (ma->size() != mb->size()) return Tri::False;
+
+    Tri acc = Tri::True;
+    for (size_t i = 0; i != ma->size(); ++i) {
+        acc = tri_and(acc, nat_eq_tri((*ma)[i], (*mb)[i]));
+        if (acc == Tri::False) return Tri::False;
+    }
+    return acc;
+}
+
+Tri check_injective(const Def* l) {
+    auto vsh = view(l->proj(3, 0));
+    auto vst = view(l->proj(3, 1));
+    if (!vsh || !vst) return Tri::Unknown;
+
+    std::vector<Dim> raw;
+    if (!collect_pairs(*vsh, *vst, raw)) return Tri::Unknown;
+
+    SymNat total_sz{1, {}};
+    bool sz_unknown   = false;
+    bool any_zero_sz  = false;
+    bool any_brc_fail = false;
+    std::vector<SymDim> active;
+    bool any_unknown = false;
+
+    for (auto [s_def, d_def] : raw) {
+        auto s_sn = decompose(s_def);
+        if (!s_sn) {
+            sz_unknown  = true;
+            any_unknown = true;
+            continue;
+        }
+        if (s_sn->is_zero()) any_zero_sz = true;
+        if (!sz_unknown) {
+            if (auto prod = sym_mul(total_sz, *s_sn))
+                total_sz = std::move(*prod);
+            else
+                sz_unknown = true;
+        }
+        if (is_definitely_le_one(*s_sn)) continue;
+
+        auto d_sn = decompose(d_def);
+        if (!d_sn) {
+            any_unknown = true;
+            continue;
+        }
+        if (d_sn->is_zero()) {
+            if (is_definitely_gt_one(*s_sn))
+                any_brc_fail = true;
+            else
+                any_unknown = true;
+            continue;
+        }
+        active.push_back(SymDim{std::move(*s_sn), std::move(*d_sn)});
+    }
+
+    if (any_zero_sz || (!sz_unknown && total_sz.is_lit() && total_sz.coeff <= 1)) return Tri::True;
+    if (any_brc_fail && !sz_unknown && is_pos(total_sz)) return Tri::False;
+    if (any_unknown || any_brc_fail) return Tri::Unknown;
+    if (active.empty()) return Tri::True;
+    if (!sort_sym_dims(active)) return Tri::Unknown;
+
+    if (!is_pos(active[0].d)) any_unknown = true;
+    for (size_t i = 0; i + 1 < active.size(); ++i) {
+        auto end = sym_mul(active[i].s, active[i].d);
+        if (!end) {
+            any_unknown = true;
+            continue;
+        }
+        auto le = sym_le(*end, active[i + 1].d);
+        if (le == Tri::False) return Tri::False;
+        if (le == Tri::Unknown) any_unknown = true;
+    }
+    return any_unknown ? Tri::Unknown : Tri::True;
+}
+
+Tri check_stride_aligned(const Def* l, const Def* off, const Def* align) {
+    auto vsh = view(l->proj(3, 0));
+    auto vst = view(l->proj(3, 1));
+    auto off_sn = decompose(off);
+    auto a_sn   = decompose(align);
+    if (!vsh || !vst || !off_sn || !a_sn) return Tri::Unknown;
+
+    Tri acc = sym_dvd(*a_sn, *off_sn);
+    if (acc == Tri::False) return Tri::False;
+
+    std::vector<Dim> raw;
+    if (!collect_pairs(*vsh, *vst, raw)) return Tri::Unknown;
+    for (auto [s_def, d_def] : raw) {
+        auto s_sn = decompose(s_def);
+        auto d_sn = decompose(d_def);
+        if (!s_sn || !d_sn) {
+            acc = Tri::Unknown;
+            continue;
+        }
+        if (is_definitely_le_one(*s_sn)) continue;
+        acc = tri_and(acc, sym_dvd(*a_sn, *d_sn));
+        if (acc == Tri::False) return Tri::False;
+    }
+    return acc;
+}
+
+Tri check_no_broadcast(const Def* l) {
+    auto vsh = view(l->proj(3, 0));
+    auto vst = view(l->proj(3, 1));
+    if (!vsh || !vst) return Tri::Unknown;
+
+    std::vector<Dim> raw;
+    if (!collect_pairs(*vsh, *vst, raw)) return Tri::Unknown;
+
+    Tri acc = Tri::True;
+    for (auto [s_def, d_def] : raw) {
+        auto s_sn = decompose(s_def);
+        auto d_sn = decompose(d_def);
+        if (!s_sn || !d_sn) {
+            acc = Tri::Unknown;
+            continue;
+        }
+        if (is_definitely_le_one(*s_sn)) continue;
+        if (d_sn->is_zero()) {
+            if (is_definitely_gt_one(*s_sn)) return Tri::False;
+            acc = Tri::Unknown;
+        } else if (!is_pos(*d_sn)) {
+            acc = Tri::Unknown;
+        }
+    }
+    return acc;
+}
+
+Tri check_order_matches(const Def* l, const Def* ord) {
+    auto inj = ord->isa<Inj>();
+    if (!inj) return Tri::Unknown;
+    u64 ord_idx = inj->index(); // 0 = row_major, 1 = col_major
+
+    auto vsh = view(l->proj(3, 0));
+    auto vst = view(l->proj(3, 1));
+    if (!vsh || !vst) return Tri::Unknown;
+
+    std::vector<Dim> raw;
+    if (!collect_pairs(*vsh, *vst, raw)) return Tri::Unknown;
+
+    std::vector<SymNat> active_strides;
+    for (auto [s_def, d_def] : raw) {
+        auto s_sn = decompose(s_def);
+        auto d_sn = decompose(d_def);
+        if (!s_sn || !d_sn) return Tri::Unknown;
+        if (s_sn->is_one() || d_sn->is_zero()) continue;
+        active_strides.push_back(std::move(*d_sn));
+    }
+
+    Tri acc = Tri::True;
+    for (size_t i = 0; i + 1 < active_strides.size(); ++i) {
+        Tri step = (ord_idx == 1) ? sym_le(active_strides[i], active_strides[i + 1])
+                                  : sym_le(active_strides[i + 1], active_strides[i]);
+        acc      = tri_and(acc, step);
+        if (acc == Tri::False) return Tri::False;
+    }
+    return acc;
+}
+
+Tri mode_all_zero_stride(const View& sh, const View& st) {
+    std::vector<Dim> raw;
+    if (!collect_pairs(sh, st, raw)) return Tri::Unknown;
+
+    Tri acc = Tri::True;
+    for (auto [s_def, d_def] : raw) {
+        auto s_sn = decompose(s_def);
+        auto d_sn = decompose(d_def);
+        if (!s_sn || !d_sn) {
+            acc = Tri::Unknown;
+            continue;
+        }
+        if (is_definitely_le_one(*s_sn)) continue;
+        if (d_sn->is_zero()) continue;
+        if (is_pos(*d_sn)) return Tri::False;
+        acc = Tri::Unknown;
+    }
+    return acc;
+}
+
+Tri check_broadcastable(World& w, const Def* src, const Def* dst, const Def* axes_def) {
+    auto vssh = view(src->proj(3, 0));
+    auto vsst = view(src->proj(3, 1));
+    auto vdsh = view(dst->proj(3, 0));
+    auto vax  = view(axes_def);
+    if (!vssh || !vsst || !vdsh || !vax) return Tri::Unknown;
+
+    auto ms   = mode_sizes_of(w, *vssh);
+    auto md   = mode_sizes_of(w, *vdsh);
+    auto axes = parse_nat_list(*vax);
+    if (!ms || !md || !axes) return Tri::Unknown;
+    if (ms->size() != md->size()) return Tri::False;
+
+    u64 r = ms->size();
+    for (u64 a : *axes)
+        if (a >= r) return Tri::False;
+
+    auto is_brc_axis = [&](u64 i) { return std::find(axes->begin(), axes->end(), i) != axes->end(); };
+
+    Tri acc = Tri::True;
+    for (u64 i = 0; i != r; ++i) {
+        if (!is_brc_axis(i)) {
+            acc = tri_and(acc, nat_eq_tri((*ms)[i], (*md)[i]));
+        } else {
+            auto t_unit = nat_eq_tri((*ms)[i], w.lit_nat(1));
+            Tri t_zero  = Tri::Unknown;
+            if (vssh->is_leaf && vsst->is_leaf) {
+                t_zero = mode_all_zero_stride(*vssh, *vsst);
+            } else if (!vssh->is_leaf && !vsst->is_leaf && i < vssh->kids.size() && i < vsst->kids.size()) {
+                auto ksh = view(vssh->kids[i]);
+                auto kst = view(vsst->kids[i]);
+                if (ksh && kst) t_zero = mode_all_zero_stride(*ksh, *kst);
+            }
+            if (t_unit == Tri::True || t_zero == Tri::True) continue;
+            if (t_unit == Tri::False && t_zero == Tri::False) return Tri::False;
+            acc = Tri::Unknown;
+        }
+        if (acc == Tri::False) return Tri::False;
+    }
+    return acc;
+}
+
+Tri check_permuted(World& w, const Def* src, const Def* dst, const Def* perm_def) {
+    auto vssh = view(src->proj(3, 0));
+    auto vdsh = view(dst->proj(3, 0));
+    auto vp   = view(perm_def);
+    if (!vssh || !vdsh || !vp) return Tri::Unknown;
+
+    auto ms   = mode_sizes_of(w, *vssh);
+    auto md   = mode_sizes_of(w, *vdsh);
+    auto perm = parse_nat_list(*vp);
+    if (!ms || !md || !perm) return Tri::Unknown;
+
+    u64 r = ms->size();
+    if (md->size() != r || perm->size() != r) return Tri::False;
+
+    std::vector<bool> seen(r, false);
+    for (u64 p : *perm) {
+        if (p >= r || seen[p]) return Tri::False;
+        seen[p] = true;
+    }
+
+    Tri acc = Tri::True;
+    for (u64 i = 0; i != r; ++i) {
+        acc = tri_and(acc, nat_eq_tri((*md)[i], (*ms)[(*perm)[i]]));
+        if (acc == Tri::False) return Tri::False;
+    }
+    return acc;
+}
+
+Tri check_reduced(World& w, const Def* src, const Def* dst, const Def* axis_def, const Def* keep_dim_def) {
+    auto vssh = view(src->proj(3, 0));
+    auto vdsh = view(dst->proj(3, 0));
+    auto axis = Lit::isa<u64>(axis_def);
+    auto keep = Lit::isa<u64>(keep_dim_def);
+    if (!vssh || !vdsh || !axis || !keep) return Tri::Unknown;
+
+    auto ms = mode_sizes_of(w, *vssh);
+    auto md = mode_sizes_of(w, *vdsh);
+    if (!ms || !md) return Tri::Unknown;
+
+    u64 r = ms->size();
+    if (*axis >= r) return Tri::False;
+
+    Tri acc = Tri::True;
+    if (*keep != 0) {
+        if (md->size() != r) return Tri::False;
+        for (u64 i = 0; i != r; ++i) {
+            auto expected = (i == *axis) ? w.lit_nat(1) : (*ms)[i];
+            acc           = tri_and(acc, nat_eq_tri((*md)[i], expected));
+            if (acc == Tri::False) return Tri::False;
+        }
+    } else if (r == 1) {
+        if (md->size() != 1) return Tri::False;
+        acc = nat_eq_tri((*md)[0], w.lit_nat(1));
+    } else {
+        if (md->size() != r - 1) return Tri::False;
+        for (u64 i = 0; i != md->size(); ++i) {
+            u64 si = (i < *axis) ? i : (i + 1);
+            acc    = tri_and(acc, nat_eq_tri((*md)[i], (*ms)[si]));
+            if (acc == Tri::False) return Tri::False;
+        }
+    }
+    return acc;
+}
+
+Tri check_mma_shape_compat(World& w, const Def* lA, const Def* lB, const Def* lC) {
+    auto va = view(lA->proj(3, 0));
+    auto vb = view(lB->proj(3, 0));
+    auto vc = view(lC->proj(3, 0));
+    if (!va || !vb || !vc) return Tri::Unknown;
+
+    auto ma = mode_sizes_of(w, *va);
+    auto mb = mode_sizes_of(w, *vb);
+    auto mc = mode_sizes_of(w, *vc);
+    if (!ma || !mb || !mc) return Tri::Unknown;
+
+    if (ma->size() == 2 && mb->size() == 2 && mc->size() == 2) {
+        return tri_and(nat_eq_tri((*ma)[0], (*mc)[0]),
+                       tri_and(nat_eq_tri((*ma)[1], (*mb)[0]), nat_eq_tri((*mb)[1], (*mc)[1])));
+    }
+    if (ma->size() == 3 && mb->size() == 3 && mc->size() == 3) {
+        Tri batch = tri_and(nat_eq_tri((*ma)[0], (*mb)[0]), nat_eq_tri((*mb)[0], (*mc)[0]));
+        Tri gemm  = tri_and(nat_eq_tri((*ma)[1], (*mc)[1]),
+                           tri_and(nat_eq_tri((*ma)[2], (*mb)[1]), nat_eq_tri((*mb)[2], (*mc)[2])));
+        return tri_and(batch, gemm);
+    }
+    return Tri::False;
 }
 
 } // namespace
@@ -1051,6 +1558,8 @@ const Def* normalize_range_size(const Def* type, const Def*, const Def* arg) {
             if (*ld == 0 && is_pos_def(vsh->val)) return w.lit_nat(1);
         }
     }
+
+    if (auto tele = range_size_telescoping(w, *vsh, *vst)) return tele;
 
     auto sz = size_of(w, *vsh);
     if (!sz) return {};
@@ -1238,11 +1747,10 @@ const Def* normalize_complement_checked(const Def* type, const Def*, const Def* 
     raw_gaps.reserve(active->size() + 1);
     SymNat cur{1, {}};
     for (const auto& dim : *active) {
-        auto d_sn = SymNat{dim.d, {}};
-        auto gap  = sym_div(d_sn, cur);
+        auto gap = sym_div(dim.d, cur);
         if (!gap) return {};
         raw_gaps.emplace_back(rebuild(w, *gap), rebuild(w, cur));
-        auto next = sym_mul(dim.s, d_sn);
+        auto next = sym_mul(dim.s, dim.d);
         if (!next) return {};
         cur = std::move(*next);
     }
@@ -1251,6 +1759,153 @@ const Def* normalize_complement_checked(const Def* type, const Def*, const Def* 
     raw_gaps.emplace_back(rebuild(w, *tail), rebuild(w, cur));
 
     return dims_to_coal_layout(w, type->proj(3, 0), coal_list(w, raw_gaps));
+}
+
+const Def* normalize_mode_at(const Def* type, const Def*, const Def* arg) {
+    auto& w      = type->world();
+    auto [l, id] = arg->projs<2>();
+    auto idx     = Lit::isa<u64>(id);
+    auto vsh     = view(l->proj(3, 0));
+    auto vst     = view(l->proj(3, 1));
+    if (!idx || !vsh || !vst) return {};
+
+    if (vsh->is_leaf && vst->is_leaf) {
+        if (*idx == 0) return l;
+        id->blame("mode index out of bounds").bail();
+    }
+    if (vsh->is_leaf || vst->is_leaf || vsh->kids.size() != vst->kids.size()) return {};
+    if (*idx >= vsh->kids.size()) id->blame("mode index out of bounds").bail();
+
+    u64 n = vsh->kids.size();
+    return w.tuple({vsh->kids[*idx], vst->kids[*idx], l->proj(3, 2)->proj(n, *idx)});
+}
+
+const Def* normalize_nat_eq_ty(const Def* type, const Def*, const Def* arg) {
+    auto [a, b] = arg->projs<2>();
+    return tri_to_ty(type->world(), nat_eq_tri(a, b));
+}
+
+const Def* normalize_mk_nat_eq(const Def* type, const Def*, const Def* arg) {
+    auto [a, b] = arg->projs<2>();
+    return tri_to_pf(type->world(), nat_eq_tri(a, b), a, "natural numbers are not equal");
+}
+
+const Def* normalize_layout_eq_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto a = callee->as<App>()->arg();
+    return tri_to_ty(type->world(), check_layout_eq(a, arg));
+}
+
+const Def* normalize_mk_layout_eq(const Def* type, const Def* callee, const Def* arg) {
+    auto a = callee->as<App>()->arg();
+    return tri_to_pf(type->world(), check_layout_eq(a, arg), a, "layouts are not equal");
+}
+
+const Def* normalize_mode_size_eq_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto& w = type->world();
+    auto a  = callee->as<App>()->arg();
+    return tri_to_ty(w, check_mode_size_eq(w, a, arg));
+}
+
+const Def* normalize_mk_mode_size_eq(const Def* type, const Def* callee, const Def* arg) {
+    auto& w = type->world();
+    auto a  = callee->as<App>()->arg();
+    return tri_to_pf(w, check_mode_size_eq(w, a, arg), a, "layout mode sizes are not equal");
+}
+
+const Def* normalize_shape_eq_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto a = callee->as<App>()->arg();
+    return tri_to_ty(type->world(), check_shape_eq(a, arg));
+}
+
+const Def* normalize_mk_shape_eq(const Def* type, const Def* callee, const Def* arg) {
+    auto a = callee->as<App>()->arg();
+    return tri_to_pf(type->world(), check_shape_eq(a, arg), a, "layout shapes are not equal");
+}
+
+const Def* normalize_injective_ty(const Def* type, const Def*, const Def* arg) {
+    return tri_to_ty(type->world(), check_injective(arg));
+}
+
+const Def* normalize_mk_injective(const Def* type, const Def*, const Def* arg) {
+    return tri_to_pf(type->world(), check_injective(arg), arg, "layout is not injective");
+}
+
+const Def* normalize_stride_aligned_ty(const Def* type, const Def*, const Def* arg) {
+    auto [l, off, a] = arg->projs<3>();
+    return tri_to_ty(type->world(), check_stride_aligned(l, off, a));
+}
+
+const Def* normalize_mk_stride_aligned(const Def* type, const Def*, const Def* arg) {
+    auto [l, off, a] = arg->projs<3>();
+    return tri_to_pf(type->world(), check_stride_aligned(l, off, a), l, "layout or offset is not stride-aligned");
+}
+
+const Def* normalize_no_broadcast_ty(const Def* type, const Def*, const Def* arg) {
+    return tri_to_ty(type->world(), check_no_broadcast(arg));
+}
+
+const Def* normalize_mk_no_broadcast(const Def* type, const Def*, const Def* arg) {
+    return tri_to_pf(type->world(), check_no_broadcast(arg), arg, "layout contains stride-0 broadcast");
+}
+
+const Def* normalize_order_matches_ty(const Def* type, const Def*, const Def* arg) {
+    auto [l, ord] = arg->projs<2>();
+    return tri_to_ty(type->world(), check_order_matches(l, ord));
+}
+
+const Def* normalize_mk_order_matches(const Def* type, const Def*, const Def* arg) {
+    auto [l, ord] = arg->projs<2>();
+    return tri_to_pf(type->world(), check_order_matches(l, ord), l, "layout stride order does not match");
+}
+
+const Def* normalize_broadcastable_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto& w        = type->world();
+    auto [src, dst] = callee->as<App>()->uncurry_args<2>();
+    return tri_to_ty(w, check_broadcastable(w, src, dst, arg));
+}
+
+const Def* normalize_mk_broadcastable(const Def* type, const Def* callee, const Def* arg) {
+    auto& w        = type->world();
+    auto [src, dst] = callee->as<App>()->uncurry_args<2>();
+    return tri_to_pf(w, check_broadcastable(w, src, dst, arg), src, "layouts are not broadcastable along axes");
+}
+
+const Def* normalize_permuted_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto& w        = type->world();
+    auto [src, dst] = callee->as<App>()->uncurry_args<2>();
+    return tri_to_ty(w, check_permuted(w, src, dst, arg));
+}
+
+const Def* normalize_mk_permuted(const Def* type, const Def* callee, const Def* arg) {
+    auto& w        = type->world();
+    auto [src, dst] = callee->as<App>()->uncurry_args<2>();
+    return tri_to_pf(w, check_permuted(w, src, dst, arg), src, "layouts are not permuted by given permutation");
+}
+
+const Def* normalize_reduced_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto& w              = type->world();
+    auto [src, dst]      = callee->as<App>()->uncurry_args<2>();
+    auto [axis, keep_dim] = arg->projs<2>();
+    return tri_to_ty(w, check_reduced(w, src, dst, axis, keep_dim));
+}
+
+const Def* normalize_mk_reduced(const Def* type, const Def* callee, const Def* arg) {
+    auto& w              = type->world();
+    auto [src, dst]      = callee->as<App>()->uncurry_args<2>();
+    auto [axis, keep_dim] = arg->projs<2>();
+    return tri_to_pf(w, check_reduced(w, src, dst, axis, keep_dim), src, "layouts do not match reduction");
+}
+
+const Def* normalize_mma_shape_compat_ty(const Def* type, const Def* callee, const Def* arg) {
+    auto& w       = type->world();
+    auto [lA, lB] = callee->as<App>()->uncurry_args<2>();
+    return tri_to_ty(w, check_mma_shape_compat(w, lA, lB, arg));
+}
+
+const Def* normalize_mk_mma_shape_compat(const Def* type, const Def* callee, const Def* arg) {
+    auto& w       = type->world();
+    auto [lA, lB] = callee->as<App>()->uncurry_args<2>();
+    return tri_to_pf(w, check_mma_shape_compat(w, lA, lB, arg), lA, "layouts are not MMA-shape-compatible");
 }
 
 MIM_layout_NORMALIZER_IMPL

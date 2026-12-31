@@ -1,0 +1,10 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+// Non-broadcast axis 0 differs (4 != 8).
+let bad = layout.mk_broadcastable
+    (layout.layout_nd (4, 1))
+    (layout.layout_nd (8, 16))
+    (layout.IntTuple#leaf 1);
+// CHECK: error: layouts are not broadcastable along axes

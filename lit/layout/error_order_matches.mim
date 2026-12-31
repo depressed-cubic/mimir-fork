@@ -1,0 +1,7 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+plugin layout;
+plugin core;
+
+// Row-major ND layout ((4, 8):(8, 1)) rejected when col_major is required.
+let bad = layout.mk_order_matches (layout.layout_nd (4, 8), layout.Order#col_major);
+// CHECK: error: layout stride order does not match

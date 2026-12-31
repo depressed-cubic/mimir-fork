@@ -387,3 +387,139 @@ anx lam logical_product_checked (a: Layout) (b: Layout) (pf: Productable a b): L
 ///
 anx lam logical_product (a: Layout) (b: Layout): Layout =
     logical_product_checked a b (mk_productable a b);
+///
+/// ## Tiling Algebra & Canonical Layouts (pure MimIR)
+///
+/// ### mode_at
+///
+/// Projects mode `i` of `l` as a `Layout` (a rank-1 layout has mode `0` equal
+/// to itself). Minimal structural helper so `zipped_divide_2d`,
+/// `blocked_product_2d`, and `raked_product_2d` remain pure MimIR.
+///
+axm mode_at: [l: Layout, i: Nat] → Layout, normalize_mode_at;
+///
+/// ### make_layout_2d
+///
+/// Builds a rank-2 layout `((s0, s1) : (d0, d1))`.
+///
+anx lam make_layout_2d (s0 s1 d0 d1: Nat): Layout =
+    pair (make_layout (IntTuple#leaf s0, IntTuple#leaf d0))
+         (make_layout (IntTuple#leaf s1, IntTuple#leaf d1));
+///
+/// ### zipped_divide_2d / zipped_divide
+///
+/// Mode-wise `logical_divide` on a rank-2 layout, regrouping per-mode
+/// `⟨inner_i, rest_i⟩` into `⟨⟨inner_0, inner_1⟩, ⟨rest_0, rest_1⟩⟩`.
+///
+anx lam zipped_divide_2d (a: Layout) (t0: Layout) (t1: Layout): Layout =
+    let d0 = logical_divide (mode_at (a, 0)) t0;
+    let d1 = logical_divide (mode_at (a, 1)) t1;
+    pair (pair (mode_at (d0, 0)) (mode_at (d1, 0)))
+         (pair (mode_at (d0, 1)) (mode_at (d1, 1)));
+
+anx lam zipped_divide (a: Layout) (t: Layout): Layout =
+    zipped_divide_2d a (mode_at (t, 0)) (mode_at (t, 1));
+///
+/// ### blocked_product_2d / blocked_product
+///
+/// CuTe 2D blocked product: `logical_product a b` with modes zipped as
+/// `⟨⟨a0, b0⟩, ⟨a1, b1⟩⟩`.
+///
+anx lam blocked_product_2d (a: Layout) (b: Layout): Layout =
+    let p  = logical_product a b;
+    let pa = mode_at (p, 0);
+    let pb = mode_at (p, 1);
+    pair (pair (mode_at (pa, 0)) (mode_at (pb, 0)))
+         (pair (mode_at (pa, 1)) (mode_at (pb, 1)));
+
+anx lam blocked_product (a: Layout) (b: Layout): Layout = blocked_product_2d a b;
+///
+/// ### raked_product_2d / raked_product
+///
+/// CuTe 2D raked product: `logical_product a b` with modes zipped as
+/// `⟨⟨b0, a0⟩, ⟨b1, a1⟩⟩`.
+///
+anx lam raked_product_2d (a: Layout) (b: Layout): Layout =
+    let p  = logical_product a b;
+    let pa = mode_at (p, 0);
+    let pb = mode_at (p, 1);
+    pair (pair (mode_at (pb, 0)) (mode_at (pa, 0)))
+         (pair (mode_at (pb, 1)) (mode_at (pa, 1)));
+
+anx lam raked_product (a: Layout) (b: Layout): Layout = raked_product_2d a b;
+///
+/// ### Canonical ND, Ascend Fractal & CUDA Core-Matrix Layouts
+///
+anx lam layout_nd (m n: Nat): Layout = make_layout_2d (m, n, n, 1);
+anx lam micro_nz_elems (c0: Nat): Layout = make_layout_2d (16, c0, c0, 1);
+anx lam micro_zn_elems (c0: Nat): Layout = make_layout_2d (c0, 16, 16, 1);
+anx lam micro_wgmma_elems (c16: Nat): Layout = make_layout_2d (8, c16, c16, 1);
+
+anx lam layout_nz (c0 m_o n_o: Nat): Layout =
+    blocked_product_2d (micro_nz_elems c0) (make_layout_2d (m_o, n_o, 1, m_o));
+anx lam layout_zz (c0 m_o k_o: Nat): Layout =
+    blocked_product_2d (micro_nz_elems c0) (make_layout_2d (m_o, k_o, k_o, 1));
+anx lam layout_zn (c0 k_o n_o: Nat): Layout =
+    blocked_product_2d (micro_zn_elems c0) (make_layout_2d (k_o, n_o, n_o, 1));
+///
+/// ## Constructive Layout Predicates (`SymNat`-backed)
+///
+/// Every predicate reduces to `[]` when proved, `⊥` when refuted (with `mk_*`
+/// bailing at compile time), and stays stuck when symbolic facts are
+/// insufficient. All multi-`Layout` predicates are curried so MimIR reduces
+/// dependent `Sigma` fields on each `Layout` argument.
+///
+axm NatEq: [Nat, Nat] → *, normalize_nat_eq_ty;
+axm mk_nat_eq: [a: Nat, b: Nat] → NatEq (a, b), normalize_mk_nat_eq;
+
+axm LayoutEq: [a: Layout] → [b: Layout] → *, normalize_layout_eq_ty;
+axm mk_layout_eq: [a: Layout] → [b: Layout] → LayoutEq a b, normalize_mk_layout_eq;
+
+axm ModeSizeEq: [a: Layout] → [b: Layout] → *, normalize_mode_size_eq_ty;
+axm mk_mode_size_eq: [a: Layout] → [b: Layout] → ModeSizeEq a b, normalize_mk_mode_size_eq;
+
+axm ShapeEq: [a: Layout] → [b: Layout] → *, normalize_shape_eq_ty;
+axm mk_shape_eq: [a: Layout] → [b: Layout] → ShapeEq a b, normalize_mk_shape_eq;
+
+axm Injective: [l: Layout] → *, normalize_injective_ty;
+axm mk_injective: [l: Layout] → Injective l, normalize_mk_injective;
+
+axm StrideAligned: [l: Layout, off: Nat, a: Nat] → *, normalize_stride_aligned_ty;
+axm mk_stride_aligned: [l: Layout, off: Nat, a: Nat] → StrideAligned (l, off, a), normalize_mk_stride_aligned;
+
+axm NoBroadcast: [l: Layout] → *, normalize_no_broadcast_ty;
+axm mk_no_broadcast: [l: Layout] → NoBroadcast l, normalize_mk_no_broadcast;
+
+pub rec Order = | row_major | col_major;
+
+axm OrderMatches: [l: Layout, ord: Order] → *, normalize_order_matches_ty;
+axm mk_order_matches: [l: Layout, ord: Order] → OrderMatches (l, ord), normalize_mk_order_matches;
+
+axm Broadcastable: [src: Layout] → [dst: Layout] → [axes: IntTuple] → *, normalize_broadcastable_ty;
+axm mk_broadcastable: [src: Layout] → [dst: Layout] → [axes: IntTuple] → Broadcastable src dst axes,
+    normalize_mk_broadcastable;
+
+axm Permuted: [src: Layout] → [dst: Layout] → [perm: IntTuple] → *, normalize_permuted_ty;
+axm mk_permuted: [src: Layout] → [dst: Layout] → [perm: IntTuple] → Permuted src dst perm,
+    normalize_mk_permuted;
+
+axm Reduced: [src: Layout] → [dst: Layout] → [axis: Nat, keep_dim: Bool] → *, normalize_reduced_ty;
+axm mk_reduced: [src: Layout] → [dst: Layout] → [axis: Nat, keep_dim: Bool] → Reduced src dst (axis, keep_dim),
+    normalize_mk_reduced;
+
+axm MmaShapeCompat: [lA: Layout] → [lB: Layout] → [lC: Layout] → *, normalize_mma_shape_compat_ty;
+axm mk_mma_shape_compat: [lA: Layout] → [lB: Layout] → [lC: Layout] → MmaShapeCompat lA lB lC,
+    normalize_mk_mma_shape_compat;
+///
+/// ### Dense (pure MimIR)
+///
+/// Exact CuTe characterization of a bijection onto `[0, size l)`: `l` is
+/// complementable up to `size l` and its complement has size `1`.
+///
+anx lam Dense (l: Layout): * =
+    [pf: Complementable (l, layout_size l),
+     pf_sz: NatEq (layout_size (complement_checked (l, layout_size l, pf)), 1)];
+
+anx lam mk_dense (l: Layout): Dense l =
+    let pf = mk_complementable (l, layout_size l);
+    (pf, mk_nat_eq (layout_size (complement_checked (l, layout_size l, pf)), 1));

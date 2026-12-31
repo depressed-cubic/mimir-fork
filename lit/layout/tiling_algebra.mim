@@ -1,0 +1,121 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// Concrete and symbolic tests for pure-MimIR CuTe tiling algebra combinators
+// (`zipped_divide`, `blocked_product`, `raked_product`), canonical ND/fractal
+// constructors (`layout_nd`, `micro_*`, `layout_nz`, `layout_zz`, `layout_zn`),
+// and `Dense` (col-major, row-major, and `nZ`/`zZ`/`zN` fractals).
+plugin layout;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam it2 (a b: Nat): layout.IntTuple =
+    layout.IntTuple#nest (2, (layout.IntTuple#leaf a, layout.IntTuple#leaf b));
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+lam l2 (s0 s1 d0 d1: Nat): layout.Layout = layout.make_layout_2d (s0, s1, d0, d1);
+lam pos (n: Nat): Nat = core.nat.add (n, 1);
+
+// --- Concrete checks via refly.struc.e ---
+
+// 1. Concrete layout_nd (4, 8) = ((4, 8):(8, 1))
+let nd_c = layout.layout_nd (4, 8);
+let _ = refly.struc.e (layout.pairs nd_c, ((4, 8), (8, 1)));
+let _ = refly.struc.e (layout.range_size nd_c, 32);
+
+// 2. Concrete zipped_divide_2d on ND (32, 32) by tile (16, 16)
+let zd_c = layout.zipped_divide_2d (layout.layout_nd (32, 32)) (l1 (16, 1)) (l1 (16, 1));
+let _ = refly.struc.e (layout.pairs zd_c, ((16, 32), (16, 1), (2, 512), (2, 16)));
+
+// 3. Concrete zipped_divide (2-arg rank-2 tiler)
+let zd_2 = layout.zipped_divide (layout.layout_nd (32, 32)) (l2 (16, 16, 1, 1));
+let _ = refly.struc.e (layout.pairs zd_2, ((16, 32), (16, 1), (2, 512), (2, 16)));
+
+// 4. Concrete blocked_product_2d / raked_product_2d
+let bp_c = layout.blocked_product_2d (l2 (2, 2, 2, 1)) (l2 (3, 4, 1, 3));
+let _ = refly.struc.e (layout.pairs bp_c, ((2, 2), (3, 4), (2, 1), (4, 12)));
+let rp_c = layout.raked_product_2d (l2 (2, 2, 2, 1)) (l2 (3, 4, 1, 3));
+let _ = refly.struc.e (layout.pairs rp_c, ((3, 4), (2, 2), (4, 12), (2, 1)));
+
+// 5. Concrete Ascend nZ, zZ, zN and CUDA WGMMA core matrix
+let _ = refly.struc.e (layout.pairs (layout.micro_nz_elems 16), ((16, 16), (16, 1)));
+let _ = refly.struc.e (layout.pairs (layout.micro_zn_elems 16), ((16, 16), (16, 1)));
+let _ = refly.struc.e (layout.pairs (layout.micro_wgmma_elems 8), ((8, 8), (8, 1)));
+
+let nz_c = layout.layout_nz (16, 2, 3);
+let _ = refly.struc.e (layout.pairs nz_c, ((16, 16), (2, 256), (16, 1), (3, 512)));
+let _ = refly.struc.e (layout.layout_size nz_c, 1536);
+
+let zz_c = layout.layout_zz (16, 2, 3);
+let _ = refly.struc.e (layout.pairs zz_c, ((16, 16), (2, 768), (16, 1), (3, 256)));
+
+let zn_c = layout.layout_zn (16, 3, 2);
+let _ = refly.struc.e (layout.pairs zn_c, ((16, 16), (3, 512), (16, 1), (2, 256)));
+
+// 6. Concrete Dense proofs on col-major, row-major, and nZ/zZ/zN fractals
+let _ = layout.mk_dense (l2 (4, 8, 1, 4));
+let _ = layout.mk_dense (layout.layout_nd (4, 8));
+let _ = layout.mk_dense nz_c;
+let _ = layout.mk_dense zz_c;
+let _ = layout.mk_dense zn_c;
+
+// --- Symbolic checks & proof erasure (alphabetical for FileCheck) ---
+
+extern lam a_dense_col (m n: Nat): layout.Dense (l2 (pos m, pos n, 1, pos m)) =
+    layout.mk_dense (l2 (pos m, pos n, 1, pos m));
+// CHECK-LABEL: extern lam a_dense_col
+// CHECK-NOT: mk_complementable
+// CHECK-NOT: mk_nat_eq
+// CHECK: ‹2; ()›
+
+extern lam b_dense_row (m n: Nat): layout.Dense (layout.layout_nd (pos m, pos n)) =
+    layout.mk_dense (layout.layout_nd (pos m, pos n));
+// CHECK-LABEL: extern lam b_dense_row
+// CHECK-NOT: mk_complementable
+// CHECK-NOT: mk_nat_eq
+// CHECK: ‹2; ()›
+
+extern lam c_dense_nz (m n: Nat): layout.Dense (layout.layout_nz (16, pos m, pos n)) =
+    layout.mk_dense (layout.layout_nz (16, pos m, pos n));
+// CHECK-LABEL: extern lam c_dense_nz
+// CHECK-NOT: mk_complementable
+// CHECK-NOT: mk_nat_eq
+// CHECK: ‹2; ()›
+
+extern lam d_sym_nz_divide (m n: Nat): layout.Layout =
+    let nz = layout.layout_nz (16, pos m, pos n);
+    let zd = layout.zipped_divide_2d nz (l1 (16, 1)) (l1 (16, 1));
+    let inner = layout.coalesce (layout.mode_at (zd, 0), it2 (16, 16));
+    let _ = layout.mk_layout_eq inner (layout.micro_nz_elems 16);
+    zd;
+// CHECK-LABEL: extern lam d_sym_nz_divide
+// CHECK-NOT: layout.complement_checked
+// CHECK-NOT: layout.compose_checked
+// CHECK-NOT: layout.mk_layout_eq
+
+extern lam e_sym_zz_divide (m k: Nat): layout.Layout =
+    let zz = layout.layout_zz (16, pos m, pos k);
+    let zd = layout.zipped_divide_2d zz (l1 (16, 1)) (l1 (16, 1));
+    let inner = layout.coalesce (layout.mode_at (zd, 0), it2 (16, 16));
+    let _ = layout.mk_layout_eq inner (layout.micro_nz_elems 16);
+    zd;
+// CHECK-LABEL: extern lam e_sym_zz_divide
+// CHECK-NOT: layout.complement_checked
+// CHECK-NOT: layout.compose_checked
+// CHECK-NOT: layout.mk_layout_eq
+
+extern lam f_sym_zn_divide (k n: Nat): layout.Layout =
+    let zn = layout.layout_zn (16, pos k, pos n);
+    let zd = layout.zipped_divide_2d zn (l1 (16, 1)) (l1 (16, 1));
+    let inner = layout.coalesce (layout.mode_at (zd, 0), it2 (16, 16));
+    let _ = layout.mk_layout_eq inner (layout.micro_zn_elems 16);
+    zd;
+// CHECK-LABEL: extern lam f_sym_zn_divide
+// CHECK-NOT: layout.complement_checked
+// CHECK-NOT: layout.compose_checked
+// CHECK-NOT: layout.mk_layout_eq
+
+extern lam g_sym_raked_product (m n: Nat): layout.Layout =
+    layout.raked_product (layout.micro_nz_elems 16) (l2 (pos m, pos n, 1, pos m));
+// CHECK-LABEL: extern lam g_sym_raked_product
+// CHECK-NOT: layout.complement_checked
+// CHECK-NOT: layout.compose_checked
