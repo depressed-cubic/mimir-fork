@@ -1,0 +1,22 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects B64 swizzle when only B128 (0b1000) is permitted.
+plugin device;
+plugin layout;
+plugin option;
+
+let tcgen05_req: device.MemLayoutReq = (
+    option.none device.TileReq,
+    ff,
+    128,
+    0b1000,
+    ff,
+);
+
+let bad = device.mk_mem_layout_satisfies (
+    tcgen05_req,
+    device.DType#f16,
+    (layout.id 64, (2, 3, 3), 0),
+);
+
+// CHECK: error: swizzle does not satisfy requirement

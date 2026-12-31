@@ -313,7 +313,7 @@ bool Checker::alpha_impl_(const Def* d1, const Def* d2) {
     if (auto prod = d2->isa<Prod>()) return check<mode>(prod, d1);
     if (seq1 && seq2) return check<mode>(seq1, seq2);
 
-    if (d1->node() != d2->node() || d1->flags() != d2->flags()) return fail<mode>();
+    if (d1->node() != d2->node() || d1->flags() != d2->flags() || d1->num_ops() != d2->num_ops()) return fail<mode>();
 
     if (auto var1 = d1->isa<Var>()) {
         auto var2 = d2->as<Var>();

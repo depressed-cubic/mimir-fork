@@ -1,0 +1,8 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects GM workspace spill under FallbackPolicy#strict.
+plugin device;
+
+let bad = device.require_no_gm_spill (device.FallbackPolicy#strict, (2, tt));
+
+// CHECK: error: strict fallback policy forbids GM workspace spill

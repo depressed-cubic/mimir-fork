@@ -1,0 +1,9 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects `require_cap` on `option.none`.
+plugin device;
+plugin option;
+
+let bad = device.require_cap (option.none Nat);
+
+// CHECK: error: device does not support requested capability

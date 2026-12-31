@@ -1,0 +1,22 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects padded non-dense layout when `require_dense = tt`.
+plugin device;
+plugin layout;
+plugin option;
+
+let host_dense_req: device.MemLayoutReq = (
+    option.none device.TileReq,
+    tt,
+    1,
+    0b0001,
+    ff,
+);
+
+let bad = device.mk_mem_layout_satisfies (
+    host_dense_req,
+    device.DType#f32,
+    (layout.make_layout_2d (4, 4, 8, 1), device.no_swizzle, 0),
+);
+
+// CHECK: error: layout is not dense

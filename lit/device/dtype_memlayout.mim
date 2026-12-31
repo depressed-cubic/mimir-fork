@@ -1,0 +1,259 @@
+// RUN: %mim %s -o - | %FileCheck %s
+//
+// Phase 2 verification for plug/device:
+//   - All 17 DType tags, byte widths, and MimIR element types
+//   - O(1) DTypeMask & OpDTypeTable membership proofs
+//   - Sparse DTypePairMem, CastRuleMem, MmaDTypeMem
+//   - SwizzleOk (no_swizzle + B32/B64/B128 for fp8/f16/f32/f64)
+//   - MemLayoutSatisfies (concrete & symbolic `pos m, pos n` for Ascend UB 32B,
+//     Ascend nZ/zZ/zN fractals, CUDA WGMMA SMEM swizzle, and Host Dense)
+//   - SpaceDevice, RoleSpaces, STensor, TensorView, TensorViewMut, StagingBundle
+//     under an abstract `(dev: SpaceDevice)` parameter (plus `option.Opt` check)
+//   - FallbackPolicy, require_cap, and require_no_gm_spill
+plugin device;
+plugin layout;
+plugin math;
+plugin option;
+plugin core;
+plugin refly;
+
+lam it1 (a: Nat): layout.IntTuple = layout.IntTuple#leaf a;
+lam l1 (s d: Nat): layout.Layout = layout.make_layout (it1 s, it1 d);
+lam l2 (s0 s1 d0 d1: Nat): layout.Layout = layout.make_layout_2d (s0, s1, d0, d1);
+lam pos (n: Nat): Nat = core.nat.add (n, 1);
+
+// 1. All 17 DType tags (0..16)
+let _ = refly.struc.e (device.dtype_tag device.DType#bool_,     0);
+let _ = refly.struc.e (device.dtype_tag device.DType#i8_,       1);
+let _ = refly.struc.e (device.dtype_tag device.DType#i16_,      2);
+let _ = refly.struc.e (device.dtype_tag device.DType#i32_,      3);
+let _ = refly.struc.e (device.dtype_tag device.DType#i64_,      4);
+let _ = refly.struc.e (device.dtype_tag device.DType#u8,        5);
+let _ = refly.struc.e (device.dtype_tag device.DType#u16,       6);
+let _ = refly.struc.e (device.dtype_tag device.DType#u32,       7);
+let _ = refly.struc.e (device.dtype_tag device.DType#u64,       8);
+let _ = refly.struc.e (device.dtype_tag device.DType#fp8_e4m3,  9);
+let _ = refly.struc.e (device.dtype_tag device.DType#fp8_e5m2, 10);
+let _ = refly.struc.e (device.dtype_tag device.DType#f16,      11);
+let _ = refly.struc.e (device.dtype_tag device.DType#bf16,     12);
+let _ = refly.struc.e (device.dtype_tag device.DType#tf32,     13);
+let _ = refly.struc.e (device.dtype_tag device.DType#f32,      14);
+let _ = refly.struc.e (device.dtype_tag device.DType#f64,      15);
+let _ = refly.struc.e (device.dtype_tag device.DType#nat_,     16);
+
+// 2. All 17 DType byte widths
+let _ = refly.struc.e (device.dtype_bytes device.DType#bool_,     1);
+let _ = refly.struc.e (device.dtype_bytes device.DType#i8_,       1);
+let _ = refly.struc.e (device.dtype_bytes device.DType#i16_,      2);
+let _ = refly.struc.e (device.dtype_bytes device.DType#i32_,      4);
+let _ = refly.struc.e (device.dtype_bytes device.DType#i64_,      8);
+let _ = refly.struc.e (device.dtype_bytes device.DType#u8,        1);
+let _ = refly.struc.e (device.dtype_bytes device.DType#u16,       2);
+let _ = refly.struc.e (device.dtype_bytes device.DType#u32,       4);
+let _ = refly.struc.e (device.dtype_bytes device.DType#u64,       8);
+let _ = refly.struc.e (device.dtype_bytes device.DType#fp8_e4m3,  1);
+let _ = refly.struc.e (device.dtype_bytes device.DType#fp8_e5m2,  1);
+let _ = refly.struc.e (device.dtype_bytes device.DType#f16,       2);
+let _ = refly.struc.e (device.dtype_bytes device.DType#bf16,      2);
+let _ = refly.struc.e (device.dtype_bytes device.DType#tf32,      4);
+let _ = refly.struc.e (device.dtype_bytes device.DType#f32,       4);
+let _ = refly.struc.e (device.dtype_bytes device.DType#f64,       8);
+let _ = refly.struc.e (device.dtype_bytes device.DType#nat_,      8);
+
+// 3. All 17 DType -> MimIR element types (checked via identity functions)
+let _ = λ (x: device.dtype_ty device.DType#bool_):     Bool          = x;
+let _ = λ (x: device.dtype_ty device.DType#i8_):       I8            = x;
+let _ = λ (x: device.dtype_ty device.DType#i16_):      I16           = x;
+let _ = λ (x: device.dtype_ty device.DType#i32_):      I32           = x;
+let _ = λ (x: device.dtype_ty device.DType#i64_):      I64           = x;
+let _ = λ (x: device.dtype_ty device.DType#u8):        I8            = x;
+let _ = λ (x: device.dtype_ty device.DType#u16):       I16           = x;
+let _ = λ (x: device.dtype_ty device.DType#u32):       I32           = x;
+let _ = λ (x: device.dtype_ty device.DType#u64):       I64           = x;
+let _ = λ (x: device.dtype_ty device.DType#fp8_e4m3):  math.F (3, 4) = x;
+let _ = λ (x: device.dtype_ty device.DType#fp8_e5m2):  math.F (2, 5) = x;
+let _ = λ (x: device.dtype_ty device.DType#f16):       math.F16      = x;
+let _ = λ (x: device.dtype_ty device.DType#bf16):      math.BF16     = x;
+let _ = λ (x: device.dtype_ty device.DType#tf32):      math.NVTF32   = x;
+let _ = λ (x: device.dtype_ty device.DType#f32):       math.F32      = x;
+let _ = λ (x: device.dtype_ty device.DType#f64):       math.F64      = x;
+let _ = λ (x: device.dtype_ty device.DType#nat_):      Nat           = x;
+
+// 4. O(1) DTypeMask & OpDTypeTable
+let mask_fp = 0x5800; // f16 (bit 11) | bf16 (bit 12) | f32 (bit 14)
+let _ = device.mk_dtype_mem (device.DType#f16,  mask_fp);
+let _ = device.mk_dtype_mem (device.DType#bf16, mask_fp);
+let _ = device.mk_dtype_mem (device.DType#f32,  mask_fp);
+
+let op_tbl: device.OpDTypeTable 2 = (mask_fp, 0x4008); // op 1: i32_ | f32
+let _ = device.mk_op_dtype_mem (0:(Idx 2), device.DType#bf16, op_tbl);
+let _ = device.mk_op_dtype_mem (1:(Idx 2), device.DType#i32_, op_tbl);
+
+// 5. Sparse multi-dtype cons-lists
+let pairs_l = device.DTypePairList#cons ((device.DType#f32, device.DType#f16),
+              device.DTypePairList#cons ((device.DType#f16, device.DType#f32),
+              device.DTypePairList#nil));
+let _ = device.mk_dtype_pair_mem (device.DType#f16, device.DType#f32, pairs_l);
+
+let casts_l = device.CastRuleList#cons ((device.DType#f32, device.DType#f16, device.RoundMode#rne),
+              device.CastRuleList#cons ((device.DType#f32, device.DType#fp8_e4m3, device.RoundMode#sat_finite),
+              device.CastRuleList#nil));
+let _ = device.mk_cast_rule_mem ((device.DType#f32, device.DType#fp8_e4m3, device.RoundMode#sat_finite), casts_l);
+
+let mmas_l = device.MmaDTypeList#cons ((device.DType#f16, device.DType#f16, device.DType#f32, device.DType#f32),
+             device.MmaDTypeList#cons ((device.DType#bf16, device.DType#bf16, device.DType#f32, device.DType#f32),
+             device.MmaDTypeList#nil));
+let _ = device.mk_mma_dtype_mem ((device.DType#f16, device.DType#f16, device.DType#f32, device.DType#f32), mmas_l);
+
+// 6. SwizzleOk
+let _ = device.mk_swizzle_ok (0b0001, device.DType#f16, device.no_swizzle);
+let _ = device.mk_swizzle_ok (0b1111, device.DType#fp8_e4m3, (3, 4, 3));
+let _ = device.mk_swizzle_ok (0b1111, device.DType#f16, (3, 3, 3));
+let _ = device.mk_swizzle_ok (0b1111, device.DType#f32, (2, 2, 3));
+let _ = device.mk_swizzle_ok (0b1000, device.DType#f64, (3, 1, 3));
+
+// 7. Hardware MemLayoutReq definitions (pure CuTe algebra!)
+lam c0_of (dt: device.DType): Nat = core.nat.div (32, device.dtype_bytes dt);
+lam c16_of (dt: device.DType): Nat = core.nat.div (16, device.dtype_bytes dt);
+
+let host_dense_req: device.MemLayoutReq = (
+    option.none device.TileReq,
+    tt,
+    1,
+    0b0001,
+    ff,
+);
+
+let ascend_ub_1d_req: device.MemLayoutReq = (
+    option.some (
+        λ (dt: device.DType): layout.Layout = layout.id (c0_of dt),
+        λ (dt: device.DType): layout.Layout = layout.id (c0_of dt),
+        option.none layout.Order,
+    ),
+    ff,
+    32,
+    0b0001,
+    ff,
+);
+
+let ascend_nz_req: device.MemLayoutReq = (
+    option.some (
+        λ (dt: device.DType): layout.Layout = l2 (16, c0_of dt, 1, 1),
+        λ (dt: device.DType): layout.Layout = layout.micro_nz_elems (c0_of dt),
+        option.some layout.Order#col_major,
+    ),
+    ff,
+    512,
+    0b0001,
+    ff,
+);
+
+let ascend_zz_req: device.MemLayoutReq = (
+    option.some (
+        λ (dt: device.DType): layout.Layout = l2 (16, c0_of dt, 1, 1),
+        λ (dt: device.DType): layout.Layout = layout.micro_nz_elems (c0_of dt),
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    512,
+    0b0001,
+    ff,
+);
+
+let ascend_zn_req: device.MemLayoutReq = (
+    option.some (
+        λ (dt: device.DType): layout.Layout = l2 (c0_of dt, 16, 1, 1),
+        λ (dt: device.DType): layout.Layout = layout.micro_zn_elems (c0_of dt),
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    512,
+    0b0001,
+    ff,
+);
+
+let cuda_wgmma_req: device.MemLayoutReq = (
+    option.some (
+        λ (dt: device.DType): layout.Layout = l2 (8, c16_of dt, 1, 1),
+        λ (dt: device.DType): layout.Layout = layout.micro_wgmma_elems (c16_of dt),
+        option.some layout.Order#row_major,
+    ),
+    ff,
+    128,
+    0b1111,
+    ff,
+);
+
+// Concrete MemLayoutSatisfies checks
+let _ = device.mk_mem_layout_satisfies (ascend_ub_1d_req, device.DType#f16, (layout.id 64, device.no_swizzle, 32));
+let _ = device.mk_mem_layout_satisfies (
+    cuda_wgmma_req,
+    device.DType#f16,
+    (layout.blocked_product_2d (layout.micro_wgmma_elems 8) (l2 (4, 2, 2, 1)), (3, 3, 3), 64),
+);
+
+// Symbolic MemLayoutSatisfies checks + proof erasure verification
+extern lam a_host_dense_nd (m n: Nat):
+    device.MemLayoutSatisfies (host_dense_req, device.DType#f32, (layout.layout_nd (core.nat.mul (32, pos m), core.nat.mul (16, pos n)), device.no_swizzle, 0)) =
+    device.mk_mem_layout_satisfies (host_dense_req, device.DType#f32, (layout.layout_nd (core.nat.mul (32, pos m), core.nat.mul (16, pos n)), device.no_swizzle, 0));
+// CHECK-LABEL: extern lam a_host_dense_nd
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK: ()
+
+extern lam b_ascend_nz_sym (m n: Nat):
+    device.MemLayoutSatisfies (ascend_nz_req, device.DType#f16, (layout.layout_nz (16, pos m, pos n), device.no_swizzle, 0)) =
+    device.mk_mem_layout_satisfies (ascend_nz_req, device.DType#f16, (layout.layout_nz (16, pos m, pos n), device.no_swizzle, 0));
+// CHECK-LABEL: extern lam b_ascend_nz_sym
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK: ()
+
+extern lam c_ascend_zz_sym (m k: Nat):
+    device.MemLayoutSatisfies (ascend_zz_req, device.DType#f16, (layout.layout_zz (16, pos m, pos k), device.no_swizzle, 0)) =
+    device.mk_mem_layout_satisfies (ascend_zz_req, device.DType#f16, (layout.layout_zz (16, pos m, pos k), device.no_swizzle, 0));
+// CHECK-LABEL: extern lam c_ascend_zz_sym
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK: ()
+
+extern lam d_ascend_zn_sym (k n: Nat):
+    device.MemLayoutSatisfies (ascend_zn_req, device.DType#f16, (layout.layout_zn (16, pos k, pos n), device.no_swizzle, 0)) =
+    device.mk_mem_layout_satisfies (ascend_zn_req, device.DType#f16, (layout.layout_zn (16, pos k, pos n), device.no_swizzle, 0));
+// CHECK-LABEL: extern lam d_ascend_zn_sym
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK: ()
+
+extern lam e_cuda_wgmma_sym (m k: Nat):
+    device.MemLayoutSatisfies (
+        cuda_wgmma_req,
+        device.DType#f16,
+        (layout.blocked_product_2d (layout.micro_wgmma_elems 8) (l2 (pos m, pos k, pos k, 1)), (3, 3, 3), 0),
+    ) =
+    device.mk_mem_layout_satisfies (
+        cuda_wgmma_req,
+        device.DType#f16,
+        (layout.blocked_product_2d (layout.micro_wgmma_elems 8) (l2 (pos m, pos k, pos k, 1)), (3, 3, 3), 0),
+    );
+// CHECK-LABEL: extern lam e_cuda_wgmma_sym
+// CHECK-NOT: mk_mem_layout_satisfies
+// CHECK: ()
+
+// 8. require_cap & require_no_gm_spill
+let _ = refly.struc.e (device.require_cap (option.some 42), 42);
+let _ = device.require_no_gm_spill (device.FallbackPolicy#strict, (1, ff));
+let _ = device.require_no_gm_spill (device.FallbackPolicy#allow_fallback, (2, tt));
+
+// 9. Abstract SpaceDevice projection, STensor/TensorView/TensorViewMut, RoleSpaces,
+//    StagingBundle, and option.Opt on a record containing `dev#state`
+lam check_abstract_dev
+    (dev: device.SpaceDevice)
+    (r: device.RoleSpaces dev)
+    (st: dev#state)
+    (dt: device.DType)
+    (ml: device.MemLayout)
+    (t: device.STensor dev (device.sp_global_of dev r) dt ml)
+    (v: device.TensorView dev (device.sp_global_of dev r) dt ml)
+    (vm: device.TensorViewMut dev (device.sp_vec_of dev r) dt ml)
+    (bundle: device.StagingBundle dev r)
+    (opt_cap: option.Opt [run: dev#state → dev#state]):
+    [dev#state, device.TransitionCost] =
+    (st, device.stage_in_cost dev (device.sp_mma_c_of dev r) (device.sp_vec_of dev r)
+             (device.stage_mma_c_to_vec dev r bundle));

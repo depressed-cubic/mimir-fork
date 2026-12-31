@@ -1,0 +1,22 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects misaligned base offset (offset = 1 f16 = 2B when 32B alignment required).
+plugin device;
+plugin layout;
+plugin option;
+
+let ub_req: device.MemLayoutReq = (
+    option.none device.TileReq,
+    ff,
+    32,
+    0b0001,
+    ff,
+);
+
+let bad = device.mk_mem_layout_satisfies (
+    ub_req,
+    device.DType#f16,
+    (layout.id 64, device.no_swizzle, 1),
+);
+
+// CHECK: error: layout or offset is not aligned

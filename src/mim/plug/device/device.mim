@@ -16,6 +16,8 @@
 ///
 plugin core;
 plugin layout;
+plugin math;
+plugin option;
 
 use core.ops.n;
 ///
@@ -145,3 +147,201 @@ anx let dummy_vadd: SimpleVAdd = (
             t1#(core.idx 0 (layout.range_size (rank1 (s, d1))) (j * d1))
             + t2#(core.idx 0 (layout.range_size (rank1 (s, d2))) (j * d2)),
 );
+///
+/// ## DType & Support Tables
+///
+/// ### DType
+///
+/// Explicit element data type enum (keeps capability records in universe `*`,
+/// provides compile-time byte widths, distinguishes signed/unsigned ints and AI
+/// float formats, and bridges back to MimIR element types via `dtype_ty`).
+///
+pub rec DType =
+    | bool_
+    | i8_  | i16_ | i32_ | i64_
+    | u8   | u16  | u32  | u64
+    | fp8_e4m3 | fp8_e5m2
+    | f16 | bf16 | tf32 | f32 | f64
+    | nat_;
+
+axm dtype_tag:   DType → Nat, normalize_dtype_tag;
+axm dtype_bytes: DType → Nat, normalize_dtype_bytes;
+axm dtype_ty:    DType → *,   normalize_dtype_ty;
+
+/// ### O(1) Bitmask Tables
+///
+/// Bit `(dtype_tag dt)` of `DTypeMask` is 1 iff `dt` is supported.
+///
+pub let DTypeMask = Nat;
+anx lam OpDTypeTable (n_ops: Nat): * = «n_ops; DTypeMask»;
+
+axm DTypeMem:    [dt: DType, mask: DTypeMask] → *, normalize_dtype_mem_ty;
+axm mk_dtype_mem: [dt: DType, mask: DTypeMask] → DTypeMem (dt, mask), normalize_mk_dtype_mem;
+
+axm OpDTypeMem:    {n: Nat} → [op: Idx n, dt: DType, tbl: «n; DTypeMask»] → *, normalize_op_dtype_mem_ty;
+axm mk_op_dtype_mem: {n: Nat} → [op: Idx n, dt: DType, tbl: «n; DTypeMask»] → OpDTypeMem (op, dt, tbl),
+    normalize_mk_op_dtype_mem;
+
+/// ### Sparse Multi-DType Cons-Lists
+///
+pub rec DTypePairList = | nil | cons: [head: [DType, DType], tail: DTypePairList];
+axm DTypePairMem:    [dt_in: DType, dt_out: DType, list: DTypePairList] → *, normalize_dtype_pair_mem_ty;
+axm mk_dtype_pair_mem: [dt_in: DType, dt_out: DType, list: DTypePairList] → DTypePairMem (dt_in, dt_out, list),
+    normalize_mk_dtype_pair_mem;
+
+pub rec RoundMode = | rne | rtz | rtp | rtn | trunc | sat_finite | bitcast;
+pub let CastRule = [src: DType, dst: DType, mode: RoundMode];
+pub rec CastRuleList = | nil | cons: [head: CastRule, tail: CastRuleList];
+axm CastRuleMem:    [r: CastRule, list: CastRuleList] → *, normalize_cast_rule_mem_ty;
+axm mk_cast_rule_mem: [r: CastRule, list: CastRuleList] → CastRuleMem (r, list),
+    normalize_mk_cast_rule_mem;
+
+pub let MmaDTypeQuad = [ta: DType, tb: DType, tacc: DType, tout: DType];
+pub rec MmaDTypeList = | nil | cons: [head: MmaDTypeQuad, tail: MmaDTypeList];
+axm MmaDTypeMem:    [quad: MmaDTypeQuad, list: MmaDTypeList] → *, normalize_mma_dtype_mem_ty;
+axm mk_mma_dtype_mem: [quad: MmaDTypeQuad, list: MmaDTypeList] → MmaDTypeMem (quad, list),
+    normalize_mk_mma_dtype_mem;
+///
+/// ## Memory Hierarchy, Swizzle & `MemLayoutReq`
+///
+pub let MemSpaceDesc = [
+    id:             Nat,
+    align_bytes:    Nat,
+    capacity_bytes: Nat,
+    is_on_chip:     Bool,
+    is_addressable: Bool,
+];
+
+pub let Swizzle = [B: Nat, M: Nat, S: Nat];
+anx let no_swizzle: Swizzle = (0, 0, 0);
+
+pub let MemLayout = [
+    layout:  layout.Layout,
+    swizzle: Swizzle,
+    offset:  Nat,
+];
+
+axm SwizzleOk:    [mask: Nat, dt: DType, sw: Swizzle] → *, normalize_swizzle_ok_ty;
+axm mk_swizzle_ok: [mask: Nat, dt: DType, sw: Swizzle] → SwizzleOk (mask, dt, sw), normalize_mk_swizzle_ok;
+
+pub let TileReq = [
+    tiler:       DType → layout.Layout,
+    inner_atom:  DType → layout.Layout,
+    outer_order: option.Opt layout.Order,
+];
+
+pub let MemLayoutReq = [
+    tile_req:      option.Opt TileReq,
+    require_dense: Bool,
+    align_bytes:   Nat,
+    swizzle_mask:  Nat,
+    allow_brc:     Bool,
+];
+
+axm MemLayoutSatisfies: [req: MemLayoutReq, dt: DType, ml: MemLayout] → *,
+    normalize_mem_layout_satisfies_ty;
+axm mk_mem_layout_satisfies: [req: MemLayoutReq, dt: DType, ml: MemLayout]
+    → MemLayoutSatisfies (req, dt, ml),
+    normalize_mk_mem_layout_satisfies;
+///
+/// ## Multi-Space Device, RoleSpaces & Tensor Views
+///
+pub let SpaceDevice = [
+    n_spaces: Nat,
+    spaces:   «n_spaces; MemSpaceDesc»,
+    n_pipes:  Nat,
+    state:    *,
+    ptr:      [sp: Idx n_spaces, T: *] → *,
+    alloc:    [sp: Idx n_spaces] → {T: *} → state → T → [state, ptr (sp, T)],
+    load:     [sp: Idx n_spaces] → {T: *} → state → ptr (sp, T) → T,
+    lea:      [sp: Idx n_spaces] → {n: Nat, Ts: «n; *»} → [_: ptr (sp, «i: n; Ts#i»), i: Idx n] → ptr (sp, Ts#i),
+    store:    [sp: Idx n_spaces] → {T: *} → state → T → ptr (sp, T) → state,
+];
+
+anx lam RoleSpaces (dev: SpaceDevice): * = [
+    sp_global: Idx dev#n_spaces,
+    sp_vec:    Idx dev#n_spaces,
+    sp_mma_a:  Idx dev#n_spaces,
+    sp_mma_b:  Idx dev#n_spaces,
+    sp_mma_c:  Idx dev#n_spaces,
+];
+
+anx lam sp_global_of (dev: SpaceDevice) (r: RoleSpaces dev): Idx dev#n_spaces = r#0₅;
+anx lam sp_vec_of    (dev: SpaceDevice) (r: RoleSpaces dev): Idx dev#n_spaces = r#1₅;
+anx lam sp_mma_a_of  (dev: SpaceDevice) (r: RoleSpaces dev): Idx dev#n_spaces = r#2₅;
+anx lam sp_mma_b_of  (dev: SpaceDevice) (r: RoleSpaces dev): Idx dev#n_spaces = r#3₅;
+anx lam sp_mma_c_of  (dev: SpaceDevice) (r: RoleSpaces dev): Idx dev#n_spaces = r#4₅;
+
+anx lam STensor (dev: SpaceDevice) (sp: Idx dev#n_spaces) (dt: DType) (ml: MemLayout): * =
+    dev#ptr (sp, «layout.range_size (ml#layout); dtype_ty dt»);
+
+anx lam TensorView (dev: SpaceDevice) (sp: Idx dev#n_spaces) (dt: DType) (ml: MemLayout): * =
+    [data: dev#ptr (sp, «layout.range_size (ml#layout); dtype_ty dt»)];
+
+anx lam TensorViewMut (dev: SpaceDevice) (sp: Idx dev#n_spaces) (dt: DType) (ml: MemLayout): * =
+    [data: dev#ptr (sp, «layout.range_size (ml#layout); dtype_ty dt»),
+     inj_pf: layout.Injective (ml#layout)];
+///
+/// ## Layer-2 Scoped Staging & Fallback Policy
+///
+pub let TransitionCost = [
+    hops:               Nat,
+    needs_gm_workspace: Bool,
+];
+
+anx lam RoleStageIn (dev: SpaceDevice) (sp_from: Idx dev#n_spaces) (sp_to: Idx dev#n_spaces): □ = [
+    cost:      TransitionCost,
+    staged_ml: [dt: DType, ml_in: MemLayout] → MemLayout,
+    with_in:   {R: *} → [dt: DType] → [ml_in: MemLayout]
+             → [body: dev#state → TensorView dev sp_to dt (staged_ml (dt, ml_in)) → [dev#state, R]]
+             → dev#state → TensorView dev sp_from dt ml_in
+             → [dev#state, R],
+];
+
+anx lam RoleStageOut (dev: SpaceDevice) (sp_from: Idx dev#n_spaces) (sp_to: Idx dev#n_spaces): * = [
+    cost:      TransitionCost,
+    staged_ml: [dt_out: DType, ml_out: MemLayout] → MemLayout,
+    with_out:  [dt_in: DType] → [dt_out: DType] → [ml_out: MemLayout]
+             → [body: dev#state → TensorViewMut dev sp_from dt_in (staged_ml (dt_out, ml_out)) → dev#state]
+             → dev#state → TensorViewMut dev sp_to dt_out ml_out
+             → dev#state,
+];
+
+anx lam StagingBundle (dev: SpaceDevice) (r: RoleSpaces dev): □ = [
+    global_to_vec:   RoleStageIn  dev (sp_global_of dev r) (sp_vec_of dev r),
+    vec_to_global:   RoleStageOut dev (sp_vec_of dev r)    (sp_global_of dev r),
+    global_to_mma_a: RoleStageIn  dev (sp_global_of dev r) (sp_mma_a_of dev r),
+    global_to_mma_b: RoleStageIn  dev (sp_global_of dev r) (sp_mma_b_of dev r),
+    mma_c_to_vec:    RoleStageIn  dev (sp_mma_c_of dev r)  (sp_vec_of dev r),
+    mma_c_to_global: RoleStageOut dev (sp_mma_c_of dev r)  (sp_global_of dev r),
+];
+
+/// Positional accessors for `RoleStageIn`, `RoleStageOut`, and `StagingBundle`
+/// (MimIR drops named Sigma field labels across `anx lam` return types).
+anx lam stage_in_cost (dev: SpaceDevice) (sp_from: Idx dev#n_spaces) (sp_to: Idx dev#n_spaces)
+    (s: RoleStageIn dev sp_from sp_to): TransitionCost = s#0₃;
+anx lam stage_out_cost (dev: SpaceDevice) (sp_from: Idx dev#n_spaces) (sp_to: Idx dev#n_spaces)
+    (s: RoleStageOut dev sp_from sp_to): TransitionCost = s#0₃;
+
+anx lam stage_global_to_vec (dev: SpaceDevice) (r: RoleSpaces dev) (b: StagingBundle dev r):
+    RoleStageIn dev (sp_global_of dev r) (sp_vec_of dev r) = b#0₆;
+anx lam stage_vec_to_global (dev: SpaceDevice) (r: RoleSpaces dev) (b: StagingBundle dev r):
+    RoleStageOut dev (sp_vec_of dev r) (sp_global_of dev r) = b#1₆;
+anx lam stage_global_to_mma_a (dev: SpaceDevice) (r: RoleSpaces dev) (b: StagingBundle dev r):
+    RoleStageIn dev (sp_global_of dev r) (sp_mma_a_of dev r) = b#2₆;
+anx lam stage_global_to_mma_b (dev: SpaceDevice) (r: RoleSpaces dev) (b: StagingBundle dev r):
+    RoleStageIn dev (sp_global_of dev r) (sp_mma_b_of dev r) = b#3₆;
+anx lam stage_mma_c_to_vec (dev: SpaceDevice) (r: RoleSpaces dev) (b: StagingBundle dev r):
+    RoleStageIn dev (sp_mma_c_of dev r) (sp_vec_of dev r) = b#4₆;
+anx lam stage_mma_c_to_global (dev: SpaceDevice) (r: RoleSpaces dev) (b: StagingBundle dev r):
+    RoleStageOut dev (sp_mma_c_of dev r) (sp_global_of dev r) = b#5₆;
+
+pub rec FallbackPolicy = | strict | allow_fallback;
+
+axm require_cap: {T: *} → [cap: option.Opt T] → T, normalize_require_cap;
+
+axm RequireNoGmSpill: [policy: FallbackPolicy, cost: TransitionCost] → *,
+    normalize_require_no_gm_spill_ty;
+axm require_no_gm_spill: [policy: FallbackPolicy, cost: TransitionCost]
+    → RequireNoGmSpill (policy, cost),
+    normalize_require_no_gm_spill;

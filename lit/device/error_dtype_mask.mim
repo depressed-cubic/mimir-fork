@@ -1,0 +1,9 @@
+// RUN: (! %mim %s 2>&1) | %FileCheck %s
+//
+// Rejects dtype missing from O(1) DTypeMask.
+plugin device;
+
+let mask_f16_only = 0x0800; // bit 11 = f16
+let bad = device.mk_dtype_mem (device.DType#f32, mask_f16_only);
+
+// CHECK: error: dtype is not supported by mask
